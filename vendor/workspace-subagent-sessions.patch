@@ -1,0 +1,1165 @@
+diff --git a/apps/web/tests/expected/sidebar-subagent-activity/owner-running.expected.md b/apps/web/tests/expected/sidebar-subagent-activity/owner-running.expected.md
+index e17e9cdf..abec7dc0 100644
+--- a/apps/web/tests/expected/sidebar-subagent-activity/owner-running.expected.md
++++ b/apps/web/tests/expected/sidebar-subagent-activity/owner-running.expected.md
+@@ -1,4 +1,10 @@
+ - tree "Sessions":
+   - treeitem "workspace" [expanded]
+   - treeitem "New Session" [selected]
+-  - treeitem "1 subagent running Delegate a background job. now"
++  - treeitem "1 subagent running Delegate a background job. Child sessions Session actions for Delegate a background job. Archive session Pin session" [expanded]:
++    - text: 1 subagent running Delegate a background job.
++    - button "Child sessions" [expanded]
++    - button "Session actions for Delegate a background job."
++    - button "Archive session"
++    - button "Pin session"
++  - treeitem "Running Hold this delegated task open. now" [level=2]
+diff --git a/apps/web/tests/sidebar-subagent-activity.e2e.ts b/apps/web/tests/sidebar-subagent-activity.e2e.ts
+index 7ae28dd4..740a2562 100644
+--- a/apps/web/tests/sidebar-subagent-activity.e2e.ts
++++ b/apps/web/tests/sidebar-subagent-activity.e2e.ts
+@@ -1,11 +1,12 @@
+-import { mkdir } from 'node:fs/promises'
++import { cp, mkdir, mkdtemp, rm, symlink, utimes } from 'node:fs/promises'
++import { tmpdir } from 'node:os'
+ import { join } from 'node:path'
+ import { fileURLToPath } from 'node:url'
+ import type { Browser, Page } from 'playwright'
+ import { chromium } from 'playwright'
+ import { afterAll, beforeAll, describe, expect, it, onTestFailed } from 'vitest'
+ import type { AgentHandle } from '@deepseek-ai/dsh-agent'
+-import { createUserMessage, LlmAdapter } from '@deepseek-ai/dsh-llm'
++import { createUserMessage, LlmAdapter, ToolCallId } from '@deepseek-ai/dsh-llm'
+ import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
+ import { SessionId, type SessionId as SessionIdValue } from '@deepseek-ai/dsh-session'
+ import type {} from '@deepseek-ai/dsh-subagent'
+@@ -26,13 +27,35 @@ const RUNNING_OWNER_EXPECTED = join(SNAPSHOT_DIR, 'owner-running.expected.md')
+ const MODE = webSnapshotMode()
+ const HOLD_PROVIDER = 'web-test-hold'
+ const HOLD_MODEL = 'hold'
++const REQUEST_CARD = 'Offer a follow-up card for this test.'
++const CARD_TITLE = 'Verify the child workspace'
++const CARD_DESCRIPTION = 'Check the working directory.'
+ 
+ /** Model stub that completes the owner turn, then holds its delegated child open. */
+ class StagedAdapter extends LlmAdapter {
+   activeCalls = 0
+   private calls = 0
++  private offered = false
++
++  override async listModels(provider: string) { return [{ provider, id: HOLD_MODEL, name: HOLD_MODEL }] }
+ 
+   override async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
++    const text = options.messages.flatMap(message => message.content.flatMap(block => block.type === 'text' ? [block.text] : [])).join('\n')
++    if (text.includes(REQUEST_CARD) || text.includes(CARD_TITLE)) {
++      if (!this.offered && text.includes(REQUEST_CARD)) {
++        this.offered = true
++        const id = ToolCallId('offer-fixture')
++        const name = 'offer_task_card'
++        const args = JSON.stringify({kind: 'next_task', title: CARD_TITLE, description: CARD_DESCRIPTION})
++        yield { type: 'block-start', index: 0, blockType: 'tool-call' }
++        yield { type: 'tool-call-delta', index: 0, id, name, argumentsDelta: args }
++        yield { type: 'block-end', index: 0, block: { type: 'tool-call', id, name, arguments: args } }
++        yield { type: 'finish', reason: { kind: 'tool-calls' } }
++      } else {
++        yield { type: 'finish', reason: { kind: 'stop' } }
++      }
++      return
++    }
+     if (this.calls === 0) {
+       this.calls += 1
+       yield { type: 'finish', reason: { kind: 'stop' } }
+@@ -76,9 +99,20 @@ describe('web e2e: sidebar subagent activity', () => {
+   let childId: SessionIdValue
+   let adapter: StagedAdapter
+   let tripwire: ReturnType<typeof watchConsole>
++  let installedFixture: string | undefined
+ 
+   beforeAll(async () => {
+-    scaffold = await launchWebScaffold()
++    const pluginDir = process.env.SUGGEST_CARD_TEST_DIR
++    if (pluginDir !== undefined) {
++      installedFixture = await mkdtemp(join(tmpdir(), 'dsh-suggest-card-reload-'))
++      for (const file of ['package.json', 'index.js', 'child-session.js', 'child-session-host.js', 'logic.js', 'review.js', 'client.js', 'cordis.patch.yml', 'locale']) {
++        await cp(join(pluginDir, file), join(installedFixture, file), { recursive: true })
++      }
++      await symlink(join(pluginDir, 'node_modules'), join(installedFixture, 'node_modules'), 'junction')
++    }
++    scaffold = await launchWebScaffold(installedFixture === undefined ? {} : {
++      profile: { packages: [{ dir: installedFixture, enabled: true }] },
++    })
+     adapter = new StagedAdapter()
+     scaffold.ctx.effect(
+       () => scaffold.ctx.llm.registerAdapter([HOLD_PROVIDER], adapter),
+@@ -128,15 +162,28 @@ describe('web e2e: sidebar subagent activity', () => {
+     await browser?.close().catch((error: unknown) => failures.push(error))
+     await parentHandle?.dispose().catch((error: unknown) => failures.push(error))
+     await scaffold?.close().catch((error: unknown) => failures.push(error))
++    if (installedFixture !== undefined) await rm(installedFixture, { recursive: true, force: true })
+     if (failures.length === 1) throw failures[0]
+     if (failures.length > 1) throw new AggregateError(failures, 'sidebar subagent activity teardown failed')
+   })
+ 
+-  it('pins a running descendant on its visible idle owner row', async () => {
++  it('shows a running descendant directly below its idle owner row', async () => {
+     onTestFailed(() => saveFailureShot(page, 'web-e2e-sidebar-subagent-activity'))
+     const sidebar = page.getByRole('tree', { name: 'Sessions' })
+     const ownerRow = sidebar.getByRole('treeitem', { name: /1 subagent running Delegate a background job/ })
+     await ownerRow.waitFor({ timeout: 10_000 })
++    const childRow = sidebar.locator(`[data-row-key="session:${childId}"]`)
++    const toggle = ownerRow.getByRole('button', { name: 'Child sessions' })
++    expect(await toggle.getAttribute('aria-expanded')).toBe('false')
++    expect(await toggle.evaluate(button => button.previousElementSibling?.textContent)).toBe('Delegate a background job.')
++    expect(await toggle.locator('[data-icon="dsw-icon-chevron-right-outline-regular"]').count()).toBe(1)
++    expect(await childRow.count()).toBe(0)
++    await toggle.click()
++    await childRow.waitFor({ timeout: 10_000 })
++    expect(await toggle.locator('[data-icon="dsw-icon-chevron-down-outline-regular"]').count()).toBe(1)
++    const rowKeys = await sidebar.getByRole('treeitem').evaluateAll(rows => rows.map(row => row.getAttribute('data-row-key')))
++    expect(rowKeys.indexOf(`session:${childId}`)).toBe(rowKeys.indexOf(`session:${parentHandle.agent.id}`) + 1)
++    expect(await childRow.getAttribute('aria-level')).toBe('2')
+     expect(parentHandle.agent.status).toBe('idle')
+     await compareOrRefreshGolden(
+       RUNNING_OWNER_EXPECTED,
+@@ -214,4 +261,99 @@ describe('web e2e: sidebar subagent activity', () => {
+     expect(tripwire.pageErrors).toEqual([])
+     expect(tripwire.warnings).toEqual([])
+   })
++
++  it.skipIf(process.env.SUGGEST_CARD_TEST_DIR === undefined)('restores the built-in browser provider when the suggestion card bundle is disabled', async () => {
++    const bundle = '@k99k5/dsh-suggest-card'
++    const original = '@deepseek-ai/dsh-client-ui-workspace'
++    const manager = scaffold.ctx.pluginManager
++    const modules = () => scaffold.ctx.clientModules.graph().entries.map(row => row.id)
++    expect(modules()).toContain(bundle)
++    expect(modules()).not.toContain(original)
++    await manager.setBundleEnabled(bundle, false)
++    await expect.poll(modules).toContain(original)
++    expect(modules()).not.toContain(bundle)
++    await page.getByRole('tree', { name: 'Sessions' }).waitFor()
++    const styles = (name: string) => page.locator(`style[data-plugin="${name}"]`).count()
++    await expect.poll(() => styles(bundle)).toBe(0)
++    await expect.poll(() => styles(original)).toBe(3)
++    await manager.setBundleEnabled(bundle, true)
++    await expect.poll(modules).toContain(bundle)
++    expect(modules()).not.toContain(original)
++    await expect.poll(() => styles(bundle)).toBe(3)
++    const child = page.locator(`[data-row-key="session:${childId}"]`)
++    const owner = page.locator(`[data-row-key="session:${parentHandle.agent.id}"]`)
++    await owner.getByRole('button', { name: 'Child sessions' }).click()
++    await child.waitFor()
++    const titleStart = (locator: typeof child) => locator.evaluate(row => {
++      const title = Array.from(row.children).find(element => Array.from(element.classList).some(name => name.endsWith('_title')))
++      if (title === undefined) throw new Error('Missing session title')
++      return title.getBoundingClientRect().left
++    })
++    expect(await titleStart(child) - await titleStart(owner)).toBeCloseTo(12)
++
++    // Sidebar appearance can supply its own row padding. Child titles must
++    // stay nested even when parent and child receive the same outer padding.
++    const padding = await page.addStyleTag({ content: '[data-row-key^="session:"] { padding-inline-start: 9px !important; }' })
++    try {
++      const rowPadding = (locator: typeof child) => locator.evaluate(row => getComputedStyle(row).paddingInlineStart)
++      expect(await rowPadding(owner)).toBe('9px')
++      expect(await rowPadding(child)).toBe('9px')
++      expect(await titleStart(child) - await titleStart(owner)).toBeCloseTo(12)
++    } finally {
++      await padding.evaluate(element => element.remove())
++    }
++  })
++
++  it.skipIf(process.env.SUGGEST_CARD_TEST_DIR === undefined)('opens a durable interactive task child from the card', async () => {
++    const parent = parentHandle.agent
++    await scaffold.ctx.agentDefaultModel.saveSelection({ provider: HOLD_PROVIDER, model: HOLD_MODEL })
++    const sidebar = page.getByRole('tree', { name: 'Sessions' })
++    await sidebar.locator(`[data-row-key="session:${parent.id}"]`).click()
++    parent.followup(createUserMessage({ content: [{ type: 'text', text: REQUEST_CARD }], source: { kind: 'user' } }))
++    await page.getByRole('button', { name: 'Start in a child session' }).click({ timeout: 15_000 })
++    const row = sidebar.locator('[data-task-child]')
++    await row.waitFor({ timeout: 15_000 })
++    await expect.poll(() => row.getAttribute('aria-selected')).toBe('true')
++    const id = SessionId((await row.getAttribute('data-row-key'))!.slice('session:'.length))
++    const storage = await scaffold.ctx.sessionPersistence.stat(id)
++    expect(storage?.header).toMatchObject({ id, parentSession: parent.id, isSeeded: false, cwd: parent.session.header.cwd })
++    expect(storage?.header.origin).toBeUndefined()
++    expect(scaffold.ctx.workspaceRegistry.list().some(workspace => workspace.sessionIds.includes(parent.id) && workspace.sessionIds.includes(id))).toBe(true)
++    await page.getByText(CARD_DESCRIPTION, { exact: false }).first().waitFor()
++    expect(await page.getByText(REQUEST_CARD, { exact: true }).count()).toBe(0)
++    await page.reload()
++    await sidebar.locator(`[data-row-key="session:${id}"][data-task-child]`).waitFor()
++  })
++
++  it.skipIf(process.env.SUGGEST_CARD_TEST_DIR === undefined)('keeps the composer and mouse disclosure working after a client rebuild', async () => {
++    const bundle = '@k99k5/dsh-suggest-card'
++    const owner = page.locator(`[data-row-key="session:${parentHandle.agent.id}"]`)
++    const toggle = owner.getByRole('button', { name: 'Child sessions' })
++    const editor = page.locator('[data-composer-input][contenteditable="true"]').first()
++    await owner.click()
++    await editor.fill('Keep this draft')
++    const oldEditor = await editor.elementHandle()
++    expect(oldEditor).not.toBeNull()
++    const errors: string[] = []
++    page.on('console', message => {
++      if (message.type() === 'error' && /conversation service unavailable|slot entry crashed/.test(message.text())) errors.push(message.text())
++    })
++    page.on('pageerror', error => { errors.push(error.message) })
++    const before = scaffold.ctx.clientModules.graph().entries.find(row => row.id === bundle)?.rev
++    const client = join(installedFixture!, 'client.js')
++    const nextMtime = new Date(Date.now() + 1_000)
++    await utimes(client, nextMtime, nextMtime)
++    const request = page.waitForResponse(response => response.url().includes('/plugins/') && response.url().includes('suggest-card') && response.ok())
++    const revision = scaffold.ctx.clientModules.rebuilt(bundle)
++    expect(revision).toBeDefined()
++    expect(revision).not.toBe(before)
++    await request
++    await expect.poll(() => oldEditor!.evaluate(element => element.isConnected)).toBe(false)
++    await expect.poll(() => editor.textContent({ timeout: 500 }).catch(() => null)).toBe('Keep this draft')
++    if (await toggle.getAttribute('aria-expanded') === 'true') await toggle.click()
++    await toggle.click()
++    await expect.poll(() => toggle.getAttribute('aria-expanded')).toBe('true')
++    await page.locator(`[data-row-key="session:${childId}"]`).waitFor()
++    expect(errors).toEqual([])
++  })
+ })
+diff --git a/packages/client/ui-workspace/README.md b/packages/client/ui-workspace/README.md
+index f799572b..1b7ad3a7 100644
+--- a/packages/client/ui-workspace/README.md
++++ b/packages/client/ui-workspace/README.md
+@@ -11,7 +11,7 @@ Desktop product events use the optional [product analytics service](../product-a
+ 
+ ## Summary
+ 
+-This package lets users browse grouped or flat Session lists, choose a Workspace for a new Session, and manage Workspaces and Sessions through add, rename, reorder, search, fork, archive, and Workspace deletion; the Session row menu and its hover buttons are slot lists that client plugins extend. Pending interactions appear as warning dots, and subagent-origin Sessions remain hidden. An idle, unarchived Session row with active scheduled tasks shows a clock mark, and its hover card lists those tasks. Canonically distinct folder paths remain separate Workspaces. Adding a Workspace requires a composed directory picker; without one, adding is unavailable.
++This package lets users browse grouped or flat Session lists, choose a Workspace for a new Session, and manage Workspaces and Sessions through add, rename, reorder, search, fork, archive, and Workspace deletion; the Session row menu and its hover buttons are slot lists that client plugins extend. Pending interactions appear as warning dots. An idle, unarchived Session row with active scheduled tasks shows a clock mark, and its hover card lists those tasks. Canonically distinct folder paths remain separate Workspaces. Adding a Workspace requires a composed directory picker; without one, adding is unavailable.
+ 
+ ## Table of Contents
+ 
+@@ -47,6 +47,8 @@ Choose **Add workspace** and select a directory to register it and open a Sessio
+ 
+ Hierarchy uses registered canonical paths only. It does not scan for projects or resolve symlink aliases. Nesting does not change Session working directories, logs, or Workspace membership. Deleting a parent Workspace leaves its child Workspaces registered and places them under their next registered ancestor, or at the root.
+ 
++In the grouped views, open a subagent Session from the indented row immediately below its parent. Subagent rows are not independently sorted, pinned, or counted against the Workspace's visible Session limit. They do not appear in the flat list or search, and are not shown beneath an archived parent. Ordinary forks remain top-level Sessions.
++
+ On devices without hover, expanded Workspace rows keep their menu and New Session controls visible, and archived search results keep the Unarchive control visible.
+ 
+ ### Search
+@@ -234,7 +236,7 @@ Workspace and Session rows are 32px high and share a 16px leading cell and 6px l
+ 
+ Once the Workspace baseline is ready, browser-persisted expansion and Session-order records retain only current Workspace ids plus Ungrouped and the flat-list account. `WorkspaceView.sessionIds` supplies real-Workspace membership, not Session display order. View actions receive complete account orders, never filtered rows. A new member without a Session summary waits for that summary, while a saved position survives a temporarily missing summary. Archive visibility is applied only when deriving rows. Pin and drag writes save complete orders; ordinary derivation does not write them. The selected blank Session remains an explicit position write, including during Workspace reconnection, when other saved members are retained until the baseline establishes membership. Ordering remains mounted while the sidebar is a rail or search replaces its body. Last updated derives from current summaries without reading saved positions; equal timestamps use Session ids as a stable tie-break.
+ 
+-The sidebar hides durable summaries with `origin: 'subagent'`. A visible ordinary row shows the shared ongoing loader from running direct children in its loaded parent catalog, never from summary lineage. Child activity uses the latest UI status, falling back to the Session summary until that status is known.
++The grouped sidebar attaches `origin: 'subagent'` summaries and live child rows to their visible parent without requesting history or creating a Session binding. Opening a child uses the Session Controller's existing subagent navigation and access check. A visible ordinary row shows the shared ongoing loader from running direct children in its loaded parent catalog, never from summary lineage. Child activity uses the latest UI status, falling back to the Session summary until that status is known.
+ 
+ Row motion belongs to [AnimatedRows](../ui-primitives/src/AnimatedRows.tsx). It measures keyed rows before and after React commits that change their membership or order, and uses native movement and opacity animations. Removed rows fade as inert copies in a clipped overlay beside the list; they do not delay React unmounting or extend the scroll range. Initial loading, drag commits, overflow expansion, and view-option changes settle immediately. The animator has no layout observers or polling and does not measure content-only updates or scrolling.
+ 
+diff --git a/packages/client/ui-workspace/README.zh.md b/packages/client/ui-workspace/README.zh.md
+index bd6cd38f..e114aafd 100644
+--- a/packages/client/ui-workspace/README.zh.md
++++ b/packages/client/ui-workspace/README.zh.md
+@@ -11,7 +11,7 @@ kind: "package-reference"
+ 
+ ## 概述
+ 
+-本包让用户浏览分组或扁平的 Session 列表、为新 Session 选择 Workspace，并通过添加、重命名、重排序、搜索、fork、归档和删除 Workspace 来管理 Workspace 与 Session；Session 行菜单及其悬停按钮是可由客户端插件扩展的 slot 列表。待处理交互显示为警告点，subagent 来源的 Session 则保持隐藏。处于空闲状态且未归档、其 Session 有活动定时任务的 Session 行会显示时钟标记，其悬浮卡片会列出这些任务。规范化后仍有差异的文件夹路径会保留为独立 Workspace。添加 Workspace 需要组合目录选择器；没有目录选择器时，添加操作不可用。
++本包让用户浏览分组或扁平的 Session 列表、为新 Session 选择 Workspace，并通过添加、重命名、重排序、搜索、fork、归档和删除 Workspace 来管理 Workspace 与 Session；Session 行菜单及其悬停按钮是可由客户端插件扩展的 slot 列表。待处理交互显示为警告点。处于空闲状态且未归档、其 Session 有活动定时任务的 Session 行会显示时钟标记，其悬浮卡片会列出这些任务。规范化后仍有差异的文件夹路径会保留为独立 Workspace。添加 Workspace 需要组合目录选择器；没有目录选择器时，添加操作不可用。
+ 
+ ## 目录
+ 
+@@ -47,6 +47,8 @@ kind: "package-reference"
+ 
+ 层级仅使用已注册的规范路径，不扫描项目，也不解析符号链接别名。嵌套不会改变 Session 的工作目录、日志或 Workspace 归属。删除父 Workspace 后，子 Workspace 仍保持注册，并归入下一个已注册祖先；没有祖先时显示在根层级。
+ 
++分组视图中，子代理会话缩进显示在父会话下方，点击即可打开。子会话不单独排序或置顶，也不计入工作区的会话显示上限。单列表和搜索不显示子会话，归档父会话下方也不显示子会话。普通 fork 仍显示为顶层会话。
++
+ 在不支持悬停的设备上，展开的 Workspace 行显示菜单和新建会话按钮，已归档的搜索结果始终显示取消归档按钮。
+ 
+ ### 搜索
+@@ -235,7 +237,7 @@ Workspace 与 Session 行高均为 32px，共用 16px 前置单元和 6px 标签
+ 
+ Workspace 基线就绪后，浏览器持久化的展开状态和 Session 顺序记录只保留当前 Workspace id、Ungrouped 和单列表记账。`WorkspaceView.sessionIds` 提供真实 Workspace 的成员关系，而不提供 Session 显示顺序。视图操作接收完整记账顺序，而不是筛选后的行。尚无 Session 摘要的新成员会等待摘要，已保存的位置则在摘要暂时缺失时保留。归档显隐仅在派生行时应用。置顶和拖拽写入完整顺序，普通派生不执行写入。当前选中的空白 Session 仍是一次显式位置写入；Workspace 重连时同样如此，此时保留其他已保存成员，直到基线确定成员关系。侧边栏收成窄栏或搜索替代列表主体时，排序仍保持挂载。最近更新从当前摘要派生，不读取已保存位置；时间相同时按 Session id 稳定排序。
+ 
+-侧边栏隐藏持久化摘要中带有 `origin: 'subagent'` 的行。可见普通行的共享 ongoing loading 来自其已加载 parent 目录中正在运行的直接 child，绝不来自摘要谱系。Child 活动状态使用最新 UI status，尚无该状态时使用 Session 摘要。
++分组侧边栏根据 `origin: 'subagent'` 摘要及实时子会话行将它们挂到可见父会话下，渲染时不读取历史，也不创建 Session binding。打开子会话沿用 Session Controller 的子代理导航和访问检查。可见普通行的共享 ongoing loading 来自其已加载 parent 目录中正在运行的直接 child，绝不来自摘要谱系。Child 活动状态使用最新 UI status，尚无该状态时使用 Session 摘要。
+ 
+ 行动画由 [AnimatedRows](../ui-primitives/src/AnimatedRows.tsx) 负责。它仅在 React 提交改变行成员或顺序时读取更新前后的位置，并使用浏览器原生位移与透明度动画。被移除的行以不可交互的副本在列表旁经过裁剪的覆盖层中淡出，不会延迟 React 卸载，也不会扩大滚动范围。初始加载、拖拽提交、展开其余会话和视图选项变化直接完成。动画组件不使用布局观察器或轮询，也不会因仅内容更新或滚动而测量位置。
+ 
+diff --git a/packages/client/ui-workspace/src/client/index.ts b/packages/client/ui-workspace/src/client/index.ts
+index 34052143..6583b501 100644
+--- a/packages/client/ui-workspace/src/client/index.ts
++++ b/packages/client/ui-workspace/src/client/index.ts
+@@ -155,7 +155,7 @@ export function apply(ctx: Context): void {
+   let toastSeq = 0
+   const notify = (toast: RowToast): void => { rowToast.set({ ...toast, seq: ++toastSeq }) }
+   const uiWorkspace = new UiWorkspaceService(
+-    ctx, ctx.remote.directoryPicker, workspaces, sessions, viewInstance.actions, notify,
++    ctx, ctx.remote.directoryPicker, workspaces, sessions, viewInstance.actions, notify, Boolean(ctx.get('loader')),
+   )
+   ctx.slots.provideRoot({
+     hooks: { workspaces: workspaces.list },
+diff --git a/packages/client/ui-workspace/src/client/locales.ts b/packages/client/ui-workspace/src/client/locales.ts
+index 7420f454..cd485ab5 100644
+--- a/packages/client/ui-workspace/src/client/locales.ts
++++ b/packages/client/ui-workspace/src/client/locales.ts
+@@ -33,6 +33,7 @@ export const zh = {
+   'viewOptions.onlyArchived': '仅显示已归档',
+   'sessions.expand': '展开其余 {n} 个会话',
+   'sessions.collapse': '收起',
++  'sessions.children': '子会话',
+   'empty.none': '暂无会话',
+   'empty.noneArchived': '暂无已归档会话',
+   'empty.viewOthers': '查看其他会话',
+@@ -159,6 +160,7 @@ export const en = {
+   'viewOptions.onlyArchived': 'Archived only',
+   'sessions.expand': 'Show {n} more sessions',
+   'sessions.collapse': 'Show less',
++  'sessions.children': 'Child sessions',
+   'empty.none': 'No sessions yet',
+   'empty.noneArchived': 'No archived sessions yet',
+   'empty.viewOthers': 'View other sessions',
+@@ -282,6 +284,7 @@ export const ja = {
+   'viewOptions.onlyArchived': 'アーカイブのみ',
+   'sessions.expand': 'さらに{n}件のセッションを表示',
+   'sessions.collapse': '折りたたむ',
++  'sessions.children': '子セッション',
+   'empty.none': 'セッションはまだありません',
+   'empty.noneArchived': 'アーカイブされたセッションはまだありません',
+   'empty.viewOthers': '他のセッションを表示',
+@@ -405,6 +408,7 @@ export const es = {
+   'viewOptions.onlyArchived': 'Sólo archivado',
+   'sessions.expand': 'Mostrar {n} más sesiones',
+   'sessions.collapse': 'Mostrar menos',
++  'sessions.children': 'Sesiones secundarias',
+   'empty.none': 'Aún no hay sesiones',
+   'empty.noneArchived': 'Aún no hay sesiones archivadas',
+   'empty.viewOthers': 'Ver otras sesiones',
+@@ -528,6 +532,7 @@ export const fr = {
+   'viewOptions.onlyArchived': 'Archivé uniquement',
+   'sessions.expand': 'Afficher {n} plus de sessions',
+   'sessions.collapse': 'Afficher moins',
++  'sessions.children': 'Sessions enfants',
+   'empty.none': "Aucune séance pour l'instant",
+   'empty.noneArchived': "Aucune session archivée pour l'instant",
+   'empty.viewOthers': 'Voir les autres séances',
+@@ -651,6 +656,7 @@ export const de = {
+   'viewOptions.onlyArchived': 'Nur archiviert',
+   'sessions.expand': 'Weitere Sitzungen anzeigen {n}',
+   'sessions.collapse': 'Weniger anzeigen',
++  'sessions.children': 'Untersitzungen',
+   'empty.none': 'Noch keine Sitzungen',
+   'empty.noneArchived': 'Noch keine archivierten Sitzungen',
+   'empty.viewOthers': 'Andere Sitzungen anzeigen',
+@@ -774,6 +780,7 @@ export const ru = {
+   'viewOptions.onlyArchived': 'Только в архиве',
+   'sessions.expand': 'Показать больше сеансов {n}',
+   'sessions.collapse': 'Показать меньше',
++  'sessions.children': 'Дочерние сеансы',
+   'empty.none': 'Сеансов пока нет',
+   'empty.noneArchived': 'Архивированных сессий пока нет',
+   'empty.viewOthers': 'Посмотреть другие сессии',
+@@ -897,6 +904,7 @@ export const pt = {
+   'viewOptions.onlyArchived': 'Somente arquivado',
+   'sessions.expand': 'Mostrar mais {n} sessões',
+   'sessions.collapse': 'Mostrar menos',
++  'sessions.children': 'Sessões filhas',
+   'empty.none': 'Ainda não há sessões',
+   'empty.noneArchived': 'Ainda não há sessões arquivadas',
+   'empty.viewOthers': 'Ver outras sessões',
+diff --git a/packages/client/ui-workspace/src/client/navigation.ts b/packages/client/ui-workspace/src/client/navigation.ts
+index 42265f1a..650561fe 100644
+--- a/packages/client/ui-workspace/src/client/navigation.ts
++++ b/packages/client/ui-workspace/src/client/navigation.ts
+@@ -23,6 +23,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
+ import type { DraftInitializationOptions } from '@deepseek-ai/dsh-client-ui-conversation/client'
+ import type { RowToast } from './contract/slots.ts'
+ import { pinOrderAccounts, pinOrderSource } from './pin-order.ts'
++import { isTaskChild, workspaceRootSessionId } from './tree.ts'
+ import type { WorkspaceViewStoreActions } from './stores.ts'
+ 
+ interface MainSelection {
+@@ -183,6 +184,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
+    * @param sessions - pure Session Controller.
+    * @param view - the browser's viewing-store write set (one instance shared with its registration).
+    * @param notify - show one notice through the Workspace notice channel.
++   * @param deferRestore - wait for the dependent conversation service before restoring selection.
+    */
+   constructor(
+     ctx: Context,
+@@ -191,13 +193,21 @@ class UiWorkspaceService extends Service implements UiWorkspace {
+     private readonly sessions: ISessions,
+     private readonly view: Pick<WorkspaceViewStoreActions, 'pinSessionOrder'>,
+     private readonly notify: (toast: RowToast) => void,
++    deferRestore = false,
+   ) {
+     super(ctx, 'uiWorkspace')
++    if (deferRestore) {
++      // The composer registers its slot before its service on reactivation.
++      // Do not restore a retained selection into that interim composer.
++      ctx.inject(['conversation'], ready => {
++        ready.effect(() => this.watchNavigation(), 'ui-workspace: restore selection with conversation ready')
++      })
++    }
+     ctx.effect(() => {
+-      const stop = this.watchNavigation()
++      const stop = deferRestore ? undefined : this.watchNavigation()
+       return () => {
+-        stop()
+         this.lifetime.abort()
++        stop?.()
+         const reference = this.mainReference
+         this.mainReference = undefined
+         reference?.release()
+@@ -238,7 +248,7 @@ class UiWorkspaceService extends Service implements UiWorkspace {
+     const blank = sessions.ids.find((id) => {
+       const summary = sessions.byId[id]
+       const listed = summary?.projectionValues?.agentPreset
+-      return summary !== undefined && summary.blank && summary.cwd === workspace.path
++      return summary !== undefined && summary.blank && summary.cwd === workspace.path && !isTaskChild(id)
+         && workspace.sessionIds.includes(id) && !archived.includes(id)
+         && (options.agentPreset === undefined || typeof listed !== 'string' || listed === options.agentPreset)
+     })
+@@ -342,9 +352,10 @@ class UiWorkspaceService extends Service implements UiWorkspace {
+     const workspace = this.workspaces.list.getSnapshot()
+     const sessions = this.sessions.list.getSnapshot()
+     const current = this.mainReference?.sessionId
+-    const currentWorkspaceId = current === undefined
++    const workspaceSession = workspaceRootSessionId(sessions, current) ?? current
++    const currentWorkspaceId = workspaceSession === undefined
+       ? undefined
+-      : workspace.items.find(item => item.sessionIds.includes(current))?.workspaceId
++      : workspace.items.find(item => item.sessionIds.includes(workspaceSession))?.workspaceId
+     const recent = workspace.phase === 'ready' && sessions.phase === 'ready'
+       ? recentWorkspace(workspace.items, sessions.byId)
+       : undefined
+@@ -456,7 +467,6 @@ class UiWorkspaceService extends Service implements UiWorkspace {
+     const disposeSessions = this.sessions.list.subscribe(reconcile)
+     reconcile()
+     return () => {
+-      this.lifetime.abort()
+       disposeSessions()
+       disposeWorkspaces()
+     }
+diff --git a/packages/client/ui-workspace/src/client/rows/Rows.module.css b/packages/client/ui-workspace/src/client/rows/Rows.module.css
+index 7f567fc7..b6e2e565 100644
+--- a/packages/client/ui-workspace/src/client/rows/Rows.module.css
++++ b/packages/client/ui-workspace/src/client/rows/Rows.module.css
+@@ -325,9 +325,11 @@
+     display: inline-flex;
+   }
+ 
+-  .sessionRow:hover .rowResting,
++  .sessionRow:not([data-subagent], [data-task-child]):hover .rowResting,
++  .sessionRow[data-task-child]:hover .rowResting,
+   .sessionRow.menuOpen .rowResting,
+-  :global(html[data-input-modality='keyboard']) .sessionRow:focus-within .rowResting {
++  :global(html[data-input-modality='keyboard']) .sessionRow:not([data-subagent]):focus-within .rowResting,
++  :global(html[data-input-modality='keyboard']) .sessionRow[data-task-child]:focus-within .rowResting {
+     display: none;
+   }
+ 
+@@ -466,6 +468,9 @@
+   color: var(--dsw-alias-label-tertiary);
+ }
+ 
++.sessionRow:has(> .childToggle) .title { flex: 0 1 auto; }
++.sessionRow .childToggle { margin: 0; margin-inline-end: auto; }
++
+ /* Keep the focus ring on its original compact outline. */
+ .iconButton:focus-visible {
+   outline-offset: -2px;
+diff --git a/packages/client/ui-workspace/src/client/rows/Rows.tsx b/packages/client/ui-workspace/src/client/rows/Rows.tsx
+index 04b56cb1..345e6d19 100644
+--- a/packages/client/ui-workspace/src/client/rows/Rows.tsx
++++ b/packages/client/ui-workspace/src/client/rows/Rows.tsx
+@@ -14,7 +14,7 @@ import type { PointerEvent, RefObject } from 'react'
+ import clsx from 'clsx'
+ import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
+ import {
+-  HoverCard, IconArchiveOutlineRegular,
++  HoverCard, IconArchiveOutlineRegular, IconChevronDownOutlineRegular, IconChevronRightOutlineRegular,
+   IconFolderCloseRegular, IconFolderOpenRegular,
+   IconNewChatOutlineRegular, IconPinFillRegular,
+   IconTriangleRightFillRegular, IconUnarchiveOutlineRegular, relativeTime, StateDot, Tooltip, useRowDragPreview,
+@@ -478,7 +478,9 @@ function SessionHoverContent({ node, cwd, now, renderSlot, t }: {
+       {cwd !== undefined && <div className={css.hoverPath}>{cwd}</div>}
+       {/* Same placeholder rule as the row's trailing cell: no timestamp
+           before the first prompt. */}
+-      {!node.blank && <div className={css.hoverTime}>{hoverTimeLabel(node.updatedAt, now, t)}</div>}
++      {!node.blank && (node.subagentDepth === undefined || node.updatedAt > 0) && (
++        <div className={css.hoverTime}>{hoverTimeLabel(node.updatedAt, now, t)}</div>
++      )}
+       {renderSlot('sidebar.session.row.hover', { sessionId: node.id })}
+       {statuses.map(status => (
+         <div className={css.hoverStatus} key={status.label}>
+@@ -590,17 +592,27 @@ export function SearchResultItem({
+  * @param props.home - host account home for POSIX hover-path abbreviation.
+  * @param props.useSessionAccess - the browser root's Session access Hook; the title double-click
+  * renames only while it allows `session/rename`.
++ * @param props.workspaceDepth - workspace nesting depth, used for subagent row hierarchy.
++ * @param props.childOpen - whether a grouped branch displays its children.
++ * @param props.toggleChildBranch - toggle the branch without selecting the row.
++ * @param props.revealSessionId - row to reveal in this branch.
++ * @param props.onSessionRevealed - acknowledge scrolling the target row into view.
++ * @param props.onSubagentDragOver - clear an existing session insertion marker over a non-reorderable child.
+  * @param props.t - the browser root's locale seat.
+  * @returns the session row.
+  */
+ export function SessionNodeItem({
+-  node, currentId, now, onOpen, onRenameRequest, renderSlot, renderFactorySlot, useContextMenuTarget,
+-  useContextMenu, onReveal, drag, home, useSessionAccess, t,
++  node, workspaceDepth = 0, currentId, now, onOpen, onRenameRequest, renderSlot, renderFactorySlot, useContextMenuTarget,
++  useContextMenu, onReveal, revealSessionId, onSessionRevealed, childOpen, toggleChildBranch, onSubagentDragOver, drag, home, useSessionAccess, t,
+ }: {
+   useContextMenu: WorkspaceBrowserProps['useContextMenu']
+   renderFactorySlot: WorkspaceBrowserProps['renderFactorySlot']
+   useContextMenuTarget: WorkspaceBrowserProps['useContextMenuTarget']
+   node: SessionNode
++  workspaceDepth?: number
++  childOpen?: ((row: SessionNode) => boolean) | undefined
++  toggleChildBranch?: ((row: SessionNode) => void) | undefined
++  onSubagentDragOver?: (() => void) | undefined
+   currentId: string | undefined
+   now: number
+   onOpen: (id: SessionNode['id']) => void
+@@ -608,6 +620,8 @@ export function SessionNodeItem({
+   onRenameRequest: (id: SessionNode['id'], currentTitle: string) => void
+   /** Scroll this row into view after search navigation, then acknowledge it. */
+   onReveal?: (() => void) | undefined
++  revealSessionId?: SessionNode['id'] | undefined
++  onSessionRevealed?: ((id: SessionNode['id']) => void) | undefined
+   /** Present on reorderable-list rows so every row can remain a drop target. */
+   drag?: RowDragProps | undefined
+   /** Host account home; POSIX home-rooted hover paths display as `~`. */
+@@ -621,6 +635,13 @@ export function SessionNodeItem({
+ >) {
+   const { getTriggerProps } = useContextMenu()
+   const row = node
++  const depth = row.subagentDepth
++  const nested = depth !== undefined
++  const subagent = nested && !row.taskChild
++  const branch = row.subagents !== undefined && toggleChildBranch !== undefined
++  const expanded = branch && childOpen?.(row) === true
++  const canFollow = useSessionAccess(node.id, 'session/follow')
++  const hasActions = !row.blank && !subagent
+   const title = displayTitle(node, t)
+   const selected = node.id === currentId
+   const statuses = sessionStatuses(node, t)
+@@ -647,26 +668,32 @@ export function SessionNodeItem({
+     else marquee.leave()
+   }, [menuOpen, marquee])
+   useEffect(() => {
+-    if (onReveal === undefined) return
++    if (onReveal === undefined && revealSessionId !== node.id) return
+     rowRef.current?.scrollIntoView({ block: 'nearest' })
+-    onReveal()
+-  }, [onReveal])
++    if (onReveal) onReveal()
++    else onSessionRevealed?.(node.id)
++  }, [onReveal, onSessionRevealed, revealSessionId, node.id])
++  if (nested && !canFollow) return null
+   const ownRow = (
+     <div
+       ref={rowRef}
+       data-row-key={`session:${node.id}`}
++      data-subagent={nested || undefined}
++      data-task-child={row.taskChild || undefined}
+       className={clsx(
+         css.sessionRow, selected && css.selected, menuOpen && css.menuOpen,
+         row.archived && css.archived,
+         drag?.marker === 'before' && css.dropBefore, drag?.marker === 'after' && css.dropAfter,
+       )}
+       role="treeitem"
++      aria-level={nested ? workspaceDepth + 1 + depth : undefined}
++      aria-expanded={branch ? expanded : undefined}
+       aria-selected={selected}
+       aria-description={row.archived ? t('toast.archivedNotOpenable') : undefined}
+       tabIndex={0}
+ 
+       onClick={() => { onOpen(node.id) }}
+-      {...getTriggerProps(row.blank ? undefined : { kind: 'session', value: { sessionId: node.id, displayTitle: row.title } }, { onKeyDown: (event) => {
++      {...getTriggerProps(hasActions ? { kind: 'session', value: { sessionId: node.id, displayTitle: row.title } } : undefined, { onKeyDown: (event) => {
+         if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return
+         if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+         event.preventDefault()
+@@ -685,7 +712,7 @@ export function SessionNodeItem({
+         }}
+       onDragEnd={() => { if (dragPreview.clear()) drag?.end() }}
+       onDragOver={drag === undefined
+-        ? undefined
++        ? onSubagentDragOver
+         : (e) => {
+           if (!drag.active) return
+           e.preventDefault()
+@@ -700,6 +727,7 @@ export function SessionNodeItem({
+           drag.drop(rowHalf(e))
+         }}
+     >
++      {nested && <span data-session-indent aria-hidden="true" style={{ flex: `0 0 ${depth * 12}px` }} />}
+       {/* Pending interaction and own or descendant activity outrank the
+           finished-but-unviewed reminder, which returns after activity stops
+           and is cleared by opening the session. Archived rows keep the slot
+@@ -713,13 +741,13 @@ export function SessionNodeItem({
+       <span
+         ref={titleRef}
+         className={css.title}
+-        onMouseDown={(e) => {
++        onMouseDown={subagent ? undefined : (e) => {
+           if (e.detail !== 1) return
+           renameArmed.current = true
+           // One shared function and options: repeated presses add one listener.
+           window.addEventListener('blur', disarmRename, { once: true })
+         }}
+-        onDoubleClick={row.blank || !renamable
++        onDoubleClick={!hasActions || !renamable
+           ? undefined
+           : (e) => {
+             e.stopPropagation()
+@@ -730,6 +758,13 @@ export function SessionNodeItem({
+       >
+         {title}
+       </span>
++      {branch && (
++        <button type="button" className={clsx(css.iconButton, css.childToggle)} aria-label={t('sessions.children')}
++          title={t('sessions.children')} aria-expanded={expanded}
++          onClick={event => { event.stopPropagation(); toggleChildBranch(row) }}>
++          {expanded ? <IconChevronDownOutlineRegular size={12} /> : <IconChevronRightOutlineRegular size={12} />}
++        </button>
++      )}
+       {/* Blank rows have no first prompt, so neither trailing details nor
+           actions for existing content are available. */}
+       {!row.blank && (
+@@ -738,7 +773,7 @@ export function SessionNodeItem({
+             className={clsx(css.time, primaryStatus.trailingLabel === undefined && css.timestamp)}
+             aria-hidden={primaryStatus.trailingLabel === undefined ? undefined : true}
+           >
+-            {primaryStatus.trailingLabel ?? timeLabel(row.updatedAt, now, t)}
++            {primaryStatus.trailingLabel ?? (!subagent || row.updatedAt > 0 ? timeLabel(row.updatedAt, now, t) : null)}
+           </span>
+           {renderSlot('sidebar.session.row.trailing', { sessionId: node.id })}
+           {row.pinned && !row.archived && <PinnedIndicator t={t} />}
+@@ -747,7 +782,7 @@ export function SessionNodeItem({
+       {/* The strip's clicks stay in the strip: the trigger and every
+           row.action entry act without also opening the row, so an entry's
+           button needs no propagation handling of its own. */}
+-      {!row.blank && (
++      {hasActions && (
+         <span className={css.rowActions} onClick={(e) => { e.stopPropagation() }}>
+           {renderFactorySlot('contextMenu.button', {
+             target: { kind: 'session', value: { sessionId: node.id, displayTitle: row.title } },
+@@ -761,7 +796,7 @@ export function SessionNodeItem({
+       )}
+     </div>
+   )
+-  return (
++  const hoverRow = (
+     <HoverCard
+       anchor={ownRow}
+       content={<SessionHoverContent
+@@ -779,4 +814,19 @@ export function SessionNodeItem({
+       copiedLabel={t('hover.copied')}
+     />
+   )
++  return (
++    <>
++      {hoverRow}
++      {expanded && row.subagents?.map(child => (
++        <SessionNodeItem
++          key={child.id} node={child} workspaceDepth={workspaceDepth} currentId={currentId} now={now}
++          childOpen={childOpen} toggleChildBranch={toggleChildBranch}
++          onOpen={onOpen} onRenameRequest={onRenameRequest} onSubagentDragOver={onSubagentDragOver}
++          revealSessionId={revealSessionId} onSessionRevealed={onSessionRevealed}
++          renderSlot={renderSlot} renderFactorySlot={renderFactorySlot} useContextMenu={useContextMenu}
++          useContextMenuTarget={useContextMenuTarget} home={home} useSessionAccess={useSessionAccess} t={t}
++        />
++      ))}
++    </>
++  )
+ }
+diff --git a/packages/client/ui-workspace/src/client/rows/WorkspaceBrowser.tsx b/packages/client/ui-workspace/src/client/rows/WorkspaceBrowser.tsx
+index f7c7f1ff..f20dc66a 100644
+--- a/packages/client/ui-workspace/src/client/rows/WorkspaceBrowser.tsx
++++ b/packages/client/ui-workspace/src/client/rows/WorkspaceBrowser.tsx
+@@ -34,7 +34,7 @@ import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
+ import type { WorkspaceBrowserProps } from '../contract/slots.ts'
+ import type { ArchivedFilter, GroupNode, SessionNode, SessionOrderBy, SessionRowState } from '../tree.ts'
+ import {
+-  deriveFlat, deriveGroups, deriveSearchResults, orderByRecency, owningGroupKey, owningParentFolder,
++  deriveFlat, deriveGroups, deriveSearchResults, orderByRecency, owningParentFolder, owningSessionGroup,
+   pinCurrentBlank, reconcileManualOrder, sessionMemberIds, UNGROUPED_KEY,
+ } from '../tree.ts'
+ import { ProjectRowItem, SearchResultItem, SessionNodeItem } from './Rows.tsx'
+@@ -72,8 +72,12 @@ function watermarkRows(sessions: readonly SessionNode[], watermark: number): {
+ 
+ /**
+  * Smallest watermark that covers every non-blank row within the automatic maximum that is running, has a running
+- * child, awaits the user, carries an unread completion, or is current, and the reveal target at any position.
++ * child, awaits the user, carries an unread completion, or is current, and the reveal target or open child at any position.
+  */
++function branchContains(row: SessionNode, id: SessionId): boolean {
++  return row.subagents?.some(child => child.id === id || branchContains(child, id)) === true
++}
++
+ function requiredWatermark(
+   sessions: readonly SessionNode[],
+   current: SessionId | undefined,
+@@ -88,7 +92,9 @@ function requiredWatermark(
+       session.running || session.runningSubagentCount > 0 || session.pendingInteraction !== undefined
+       || session.completed || session.id === current
+     )
+-    if (attention || session.id === revealSessionId) required = index
++    const currentChild = current !== undefined && branchContains(session, current)
++    const revealed = revealSessionId !== undefined && (session.id === revealSessionId || branchContains(session, revealSessionId))
++    if (attention || currentChild || revealed) required = index
+   }
+   return required
+ }
+@@ -327,9 +333,23 @@ function SessionTree({
+   const current = panelActive
+     ? undefined
+     : Object.values(list.byId).find(session => (session.retainedBy.mainView ?? 0) > 0)?.id
++  const [branches, setBranches] = useState<ReadonlyMap<SessionId, { open: boolean; current: SessionId | undefined }>>(() => new Map())
++  const [branchMotionKey, setBranchMotionKey] = useState(0)
++  const childOpen = (row: SessionNode): boolean => {
++    if (row.subagents === undefined) return false
++    if (revealSessionId !== undefined && branchContains(row, revealSessionId)) return true
++    const saved = branches.get(row.id)
++    if (current !== undefined && current !== saved?.current && branchContains(row, current)) return true
++    return saved?.open ?? false
++  }
++  const toggleChildBranch = (row: SessionNode): void => {
++    const open = !childOpen(row)
++    setBranches(previous => new Map(previous).set(row.id, { open, current }))
++    setBranchMotionKey(key => key + 1)
++  }
+   const revealGroup = revealSessionId === undefined || !workspaceReady
+     ? undefined
+-    : owningGroupKey(workspaces, revealSessionId)
++    : owningSessionGroup(list, workspaces, revealSessionId)
+   // Per-group raised watermarks; an absent key means the base watermark.
+   const [storedWatermarks, setStoredWatermarks] = useState<Readonly<Record<string, number>>>({})
+   // Advances on user-driven watermark changes so AnimatedRows settles them; automatic raises animate.
+@@ -343,7 +363,7 @@ function SessionTree({
+   useNativeDragAcceptance(nativeDragActive)
+   const currentGroup = current === undefined || !workspaceReady
+     ? undefined
+-    : owningGroupKey(workspaces, current)
++    : owningSessionGroup(list, workspaces, current)
+   useEffect(() => {
+     if (current === undefined || currentGroup === undefined || Object.hasOwn(groupExpansion, currentGroup)) return
+     setGroupExpanded(currentGroup, true)
+@@ -412,6 +432,9 @@ function SessionTree({
+     return false
+   }
+   const now = Date.now()
++  const clearSessionDropTarget = (): void => {
++    setDrag(active => active?.over ? { ...active, over: null } : active)
++  }
+   const commitSessionDrag = (activeDrag: DragState, over: NonNullable<DragState['over']>): void => {
+     if (sessionDropCommitted.current) return
+     sessionDropCommitted.current = true
+@@ -480,7 +503,11 @@ function SessionTree({
+     rowKeys.push(`workspace:${group.key}`)
+     const childRows = group.expanded ? children.map(child => renderGroup(child, depth + 1)) : []
+     const sessions = visible.rows
+-    for (const node of sessions) rowKeys.push(`session:${node.id}`)
++    const appendRowKey = (node: SessionNode): void => {
++      rowKeys.push(`session:${node.id}`)
++      if (childOpen(node)) node.subagents?.forEach(appendRowKey)
++    }
++    sessions.forEach(appendRowKey)
+     if (collapsed.hiddenCount > 0) rowKeys.push(`overflow:${group.key}`)
+     const workspaceMarker = workspaceId !== undefined && workspaceDrag?.over?.id === workspaceId
+       ? workspaceDrag.over.half
+@@ -609,6 +636,10 @@ function SessionTree({
+             <SessionNodeItem
+               key={node.id}
+               node={node}
++              workspaceDepth={depth}
++              childOpen={childOpen}
++              toggleChildBranch={toggleChildBranch}
++              onSubagentDragOver={drag === null ? undefined : clearSessionDropTarget}
+               currentId={current}
+               now={now}
+               onOpen={open}
+@@ -616,9 +647,8 @@ function SessionTree({
+               renderSlot={renderSlot}
+               renderFactorySlot={renderFactorySlot} useContextMenu={useContextMenu}
+               useContextMenuTarget={useContextMenuTarget}
+-              onReveal={node.id === revealSessionId && group.key === revealGroup
+-                ? () => { onSessionRevealed(node.id) }
+-                : undefined}
++              revealSessionId={group.key === revealGroup ? revealSessionId : undefined}
++              onSessionRevealed={onSessionRevealed}
+               drag={dragProps}
+               home={home}
+               useSessionAccess={useSessionAccess}
+@@ -663,7 +693,7 @@ function SessionTree({
+         label={t('section.sessions')}
+         rowKeys={rowKeys}
+         ready={list.phase === 'ready' && workspaceReady && !nativeDragActive}
+-        resetKey={JSON.stringify([animationResetKey, watermarkMotionKey])}
++        resetKey={JSON.stringify([animationResetKey, watermarkMotionKey, branchMotionKey])}
+       >
+         {groups.length === 0 && (
+           <EmptySessions rowState={rowState} onLeaveArchivedOnly={onLeaveArchivedOnly} t={t} />
+diff --git a/packages/client/ui-workspace/src/client/shortcuts.ts b/packages/client/ui-workspace/src/client/shortcuts.ts
+index 180c13fb..3c926ab9 100644
+--- a/packages/client/ui-workspace/src/client/shortcuts.ts
++++ b/packages/client/ui-workspace/src/client/shortcuts.ts
+@@ -89,7 +89,8 @@ export function installWorkspaceShortcuts(
+     })
+   register('session.rename', () => t('rename.session.title'), ['rename session'], 'KeyG', ['primary', 'alt'], ['primary', 'alt'], (context) => {
+     const target = current()
+-    return target === undefined || target.blank || (context.modal !== null && context.modal !== 'sidebar') || ctx.layout.panelInfo.getSnapshot().activePanelId !== null
++    return target === undefined || target.blank || target.origin === 'subagent'
++      || (context.modal !== null && context.modal !== 'sidebar') || ctx.layout.panelInfo.getSnapshot().activePanelId !== null
+       ? { status: 'blocked', reason: t('shortcut.noSession') }
+       : { status: 'handled', run: () => { controls.rename(target.id, target.title?.trim() ?? '') } }
+   })
+@@ -110,7 +111,7 @@ export function installWorkspaceShortcuts(
+   })
+   register('session.archive', () => t('menu.archiveSession'), ['archive session'], 'KeyA', ['primary', 'shift'], ['primary', 'alt'], () => {
+     const target = current()
+-    return target === undefined ? { status: 'blocked', reason: t('shortcut.noSession') }
++    return target === undefined || target.origin === 'subagent' ? { status: 'blocked', reason: t('shortcut.noSession') }
+       : { status: 'handled', run: () => {
+         archiveSession(target.id)
+       } }
+diff --git a/packages/client/ui-workspace/src/client/tree.ts b/packages/client/ui-workspace/src/client/tree.ts
+index 054c584d..887d164a 100644
+--- a/packages/client/ui-workspace/src/client/tree.ts
++++ b/packages/client/ui-workspace/src/client/tree.ts
+@@ -40,7 +40,7 @@ function mainSessionId(list: SessionListState): SessionId | undefined {
+     .find(session => (session.retainedBy.mainView ?? 0) > 0)?.id
+ }
+ 
+-/** One top-level session row in a group or the flat list. */
++/** One session row in the workspace browser. */
+ export interface SessionNode {
+   id: SessionId
+   /** Stored title, or empty; the renderer localizes blank and unnamed row labels. */
+@@ -61,6 +61,12 @@ export interface SessionNode {
+   updatedAt: number
+   /** Session working directory; absent when the Host reports none or an empty path. */
+   cwd?: string
++  /** Child depth relative to its top-level session. */
++  subagentDepth?: number
++  /** A task-card child keeps ordinary Session actions. */
++  taskChild?: boolean
++  /** Direct child rows in display order. */
++  subagents?: readonly SessionNode[]
+ }
+ 
+ /** Session order selected by the Workspace browser. */
+@@ -409,8 +415,51 @@ function sessionNode(
+   }
+ }
+ 
++/** Identify a task-card Session without mistaking historical forks for task children.
++ * @param id - Session identity.
++ * @returns Whether the id belongs to the task-child namespace.
++ */
++export function isTaskChild(id: SessionId): boolean {
++  return /^suggest-child-[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/.test(id)
++}
++
++/** Resolve a grouped row's ordinary ancestor, without following ordinary forks.
++ * @param list - Catalog and projected child summaries.
++ * @param id - The selected session, if any.
++ * @returns The ordinary session id, or undefined when no ordinary ancestor is known.
++ */
++export function workspaceRootSessionId(
++  list: SessionListState,
++  id: SessionId | undefined,
++): SessionId | undefined {
++  const seen = new Set<SessionId>()
++  while (id !== undefined && !seen.has(id)) {
++    const row: SessionSummary | undefined = list.byId[id]
++    if (row === undefined) return undefined
++    if (row.origin !== 'subagent') return id
++    seen.add(id)
++    id = row.parentId
++  }
++  return undefined
++}
++
++/** Resolve a grouped row's workspace through its ordinary ancestor.
++ * @param list - Catalog and projected child summaries.
++ * @param workspaces - Workspace membership of ordinary sessions.
++ * @param id - The selected session, if any.
++ * @returns The grouping key, or undefined when no ordinary ancestor is known.
++ */
++export function owningSessionGroup(
++  list: SessionListState,
++  workspaces: readonly WorkspaceView[],
++  id: SessionId | undefined,
++): string | undefined {
++  const root = workspaceRootSessionId(list, id)
++  return root === undefined ? undefined : owningGroupKey(workspaces, root)
++}
++
+ /**
+- * Derive the workspace browser groups with every session as a top-level row.
++ * Derive the workspace browser groups with subagents attached to their ordinary ancestor.
+  *
+  * Every group shows, except that the archived-only filter drops groups
+  * without visible members; sessions populate under expanded groups with
+@@ -435,25 +484,60 @@ export function deriveGroups(
+   const archived = new Set(rowState.archivedSessionIds)
+   const pinned = new Set(rowState.pinnedSessionIds)
+   const expandedGroups = new Set(view.expandedGroups)
+-  const current = mainSessionId(list)
+-  const currentGroup = current === undefined
+-    ? undefined
+-    : owningGroupKey(workspaces, current)
++  const currentGroup = owningSessionGroup(list, workspaces, mainSessionId(list))
++  const subagentChildren = new Map<SessionId, SessionSummary[]>()
++  if (rowState.archivedFilter !== 'only') {
++    // byId also carries live catalog entries that have not joined the Host list.
++    for (const summary of Object.values(list.byId)) {
++      if (summary.origin !== 'subagent' || summary.parentId === undefined || archived.has(summary.id)) continue
++      const siblings = subagentChildren.get(summary.parentId)
++      if (siblings === undefined) subagentChildren.set(summary.parentId, [summary])
++      else siblings.push(summary)
++    }
++  }
+   const groups: GroupNode[] = []
+   for (const g of groupByWorkspace(list, workspaces, archived, rowState.archivedFilter, view.ungroupedOrder)) {
+     const expanded = expandedGroups.has(g.key)
++    const members = new Set(g.sessions.map(row => row.id))
++    const taskChildren = new Map<SessionId, SessionSummary[]>()
++    const nested = new Set<SessionId>()
++    for (const summary of g.sessions) {
++      const parent = summary.parentId
++      if (!isTaskChild(summary.id) || parent === undefined || parent === summary.id
++        || archived.has(summary.id) || archived.has(parent) || pinned.has(summary.id)) continue
++      if (!members.has(parent)) {
++        const root = workspaceRootSessionId(list, parent)
++        if (root === undefined || !members.has(root) || archived.has(root)) continue
++      }
++      nested.add(summary.id)
++      const siblings = taskChildren.get(parent)
++      if (siblings === undefined) taskChildren.set(parent, [summary])
++      else siblings.push(summary)
++    }
++    const groupedNode = (summary: SessionSummary, depth: number): SessionNode => {
++      const row = sessionNode(summary, list, statuses, pinned, archived)
++      const children = row.archived ? [] : [...(subagentChildren.get(row.id) ?? []), ...(taskChildren.get(row.id) ?? [])]
++      const agent = summary.origin === 'subagent'
++      return {
++        ...row,
++        ...(depth === 0 ? {} : {subagentDepth: depth, ...(agent
++          ? {title: summary.title?.trim() || summary.displayTitle.trim(), blank: false, pinned: false}
++          : {taskChild: true})}),
++        ...(children.length === 0 ? {} : {subagents: children.map(child => groupedNode(child, depth + 1))}),
++      }
++    }
++    const roots = sectionMembers(g.sessions.filter(row => !nested.has(row.id)), pinned, archived)
+     groups.push({
+       key: g.key,
+       workspaceId: g.workspaceId,
+       cwd: g.cwd,
+       createdAt: g.createdAt,
+       label: g.label,
+-      sessionCount: g.sessions.length,
++      sessionCount: roots.length,
+       expanded,
+       containsCurrent: g.key === currentGroup,
+       sessions: expanded
+-        ? sectionMembers(g.sessions, pinned, archived)
+-          .map(session => sessionNode(session, list, statuses, pinned, archived))
++        ? roots.map(summary => groupedNode(summary, 0))
+         : [],
+     })
+   }
+diff --git a/packages/client/ui-workspace/tests/shortcuts.client.spec.ts b/packages/client/ui-workspace/tests/shortcuts.client.spec.ts
+index b4815699..c4f913cc 100644
+--- a/packages/client/ui-workspace/tests/shortcuts.client.spec.ts
++++ b/packages/client/ui-workspace/tests/shortcuts.client.spec.ts
+@@ -79,6 +79,15 @@ describe('workspace shortcut ownership', () => {
+     b.controls.add()
+     expect(b.controls.state.getSnapshot().addRequested).toBe(false)
+   })
++  it('does not rename or archive a subagent from the main-view shortcuts', async () => {
++    const b = await bench()
++    b.list.set({ ...b.list.getSnapshot(), byId: { [sid('a')]: { ...row('a', true), origin: 'subagent' } } })
++    for (const id of ['session.rename', 'session.archive']) {
++      expect(b.commands.get(id)!.resolve(context).status).toBe('blocked')
++    }
++    expect(b.commands.get('session.fork')!.resolve(context).status).toBe('handled')
++  })
++
+   it.each([
+     ['session.new', 'KeyN'], ['session.search', 'KeyK'], ['workspace.add', 'KeyO'],
+     ['session.rename', 'KeyG'], ['session.fork', 'KeyF'], ['session.archive', 'KeyA'],
+diff --git a/packages/client/ui-workspace/tests/tree.client.spec.ts b/packages/client/ui-workspace/tests/tree.client.spec.ts
+index b754980c..b86c0b46 100644
+--- a/packages/client/ui-workspace/tests/tree.client.spec.ts
++++ b/packages/client/ui-workspace/tests/tree.client.spec.ts
+@@ -357,7 +357,7 @@ describe('deriveGroups', () => {
+     expect(search.items[0]?.completed).toBe(true)
+   })
+ 
+-  it('hides subagent-origin sessions and reads direct running counts from catalogs', () => {
++  it('nests only subagent-origin sessions and reads direct running counts from catalogs', () => {
+     const parent = summary('parent', 1)
+     const subagent = {
+       ...summary('subagent', 3), parentId: parent.id, origin: 'subagent' as const, running: true,
+@@ -390,6 +390,11 @@ describe('deriveGroups', () => {
+ 
+     expect(groups[0]!.sessions.map(node => node.id)).toEqual([parent.id, fork.id])
+     expect(groups[0]!.sessionCount).toBe(2)
++    expect(groups[0]!.containsCurrent).toBe(true)
++    expect(groups[0]!.sessions[0]!.subagents).toMatchObject([
++      { id: subagent.id, subagentDepth: 1, subagents: [{ id: grandchild.id, subagentDepth: 2 }] },
++    ])
++    expect(groups[0]!.sessions[1]!.subagents?.map(node => node.id)).toEqual([forkChild.id])
+     expect(groups[0]!.sessions[0]).toMatchObject({ running: false, runningSubagentCount: 1 })
+     expect(groups[0]!.sessions[1]).toMatchObject({ running: false, runningSubagentCount: 1 })
+     expect(deriveFlat(sessions, visibleSessionIds(sessions, noArchive, 'default'), noRows, noAttention)
+@@ -402,6 +407,26 @@ describe('deriveGroups', () => {
+     ).items[0]).toMatchObject({ id: parent.id, runningSubagentCount: 1 })
+   })
+ 
++  it('attaches a live catalog row before it joins the Host list and omits orphaned or archived branches', () => {
++    const parent = summary('parent', 1)
++    const catalogChild = {
++      id: sid('live'), displayTitle: 'Reviewer', parentId: parent.id, origin: 'subagent' as const,
++      running: true, blank: true, updatedAt: 0, retainedBy: {},
++    }
++    const orphan = { ...catalogChild, id: sid('orphan'), parentId: sid('missing') }
++    const state = list(parent, orphan)
++    const sessions = { ...state, byId: { ...state.byId, [catalogChild.id]: catalogChild } }
++    const groups = (options?: Parameters<typeof rowState>[0]) =>
++      deriveGroups(sessions, [workspace('first', ['parent'])], rowState(options), noAttention, view(['first', UNGROUPED_KEY]))
++
++    expect(groups()).toHaveLength(1)
++    expect(groups()[0]?.sessions[0]?.subagents).toMatchObject([
++      { id: catalogChild.id, title: 'Reviewer', blank: false, subagentDepth: 1 },
++    ])
++    expect(groups({ archived: ['live'] })[0]?.sessions[0]?.subagents).toBeUndefined()
++    expect(groups({ archived: ['parent'], archivedFilter: 'show' })[0]?.sessions[0]?.subagents).toBeUndefined()
++  })
++
+   it('uses current child status only for members of the direct parent catalog', () => {
+     const parent = summary('parent', 1)
+     const child = { ...summary('child', 2), running: false }
+diff --git a/packages/client/ui-workspace/tests/workspace-browser.client.spec.tsx b/packages/client/ui-workspace/tests/workspace-browser.client.spec.tsx
+index 5df4923b..7dce43be 100644
+--- a/packages/client/ui-workspace/tests/workspace-browser.client.spec.tsx
++++ b/packages/client/ui-workspace/tests/workspace-browser.client.spec.tsx
+@@ -948,7 +948,7 @@ describe('WorkspaceBrowser', () => {
+ 
+   it('covers the current session and a parent with a running child', () => {
+     const items = Array.from({ length: 9 }, (_, index) => summary(`session-${index + 1}`, 9 - index))
+-    const child = summary('child', 0, { origin: 'subagent', running: true })
++    const child = summary('child', 0, { origin: 'subagent', parentId: sid('session-7'), running: true })
+     const b = mount({
+       useSessions: hook(sessionState([...items, child], {
+         projectionsBySession: {
+@@ -963,6 +963,23 @@ describe('WorkspaceBrowser', () => {
+     fireEvent.click(screen.getByText('alpha'))
+     expect(screen.getByText('session-7')).toBeTruthy()
+     expect(screen.queryByText('session-8')).toBeNull()
++    const toggle = screen.getByRole('button', { name: '子会话' })
++    expect(toggle.getAttribute('aria-expanded')).toBe('false')
++    expect(screen.queryByText('child')).toBeNull()
++    fireEvent.click(toggle)
++    expect(toggle.getAttribute('aria-expanded')).toBe('true')
++    expect(b.props.open).not.toHaveBeenCalled()
++    const rows = screen.getAllByRole<HTMLElement>('treeitem')
++    const parentIndex = rows.findIndex(row => row.dataset.rowKey === 'session:session-7')
++    const childRow = rows[parentIndex + 1]!
++    expect(childRow.dataset.rowKey).toBe('session:child')
++    expect(childRow.getAttribute('aria-level')).toBe('2')
++    expect(childRow.draggable).toBe(false)
++    fireEvent.click(childRow)
++    fireEvent.keyDown(childRow, { key: 'Enter' })
++    expect(b.props.open).toHaveBeenNthCalledWith(1, child.id)
++    expect(b.props.open).toHaveBeenNthCalledWith(2, child.id)
++    fireEvent.click(toggle)
+     expect(screen.queryByText('child')).toBeNull()
+     rerender(b, { useSessions: hook(sessionState(items, { main: sid('session-8') })) })
+     expect(screen.getByText('session-8')).toBeTruthy()
+@@ -970,6 +987,30 @@ describe('WorkspaceBrowser', () => {
+     expect(screen.getByRole('button', { name: '展开其余 1 个会话' })).toBeTruthy()
+   })
+ 
++  it('reveals a selected nested child under its workspace and hides rows without follow access', () => {
++    const items = Array.from({ length: 55 }, (_, index) => summary(`session-${index + 1}`, 55 - index))
++    const child = summary('child', 0, { origin: 'subagent', parentId: sid('session-53') })
++    const nested = summary('nested', 0, { origin: 'subagent', parentId: child.id })
++    const denied = summary('denied', 0, { origin: 'subagent', parentId: child.id })
++    const deniedDescendant = summary('descendant of denied', 0, { origin: 'subagent', parentId: denied.id })
++    mount({
++      useSessions: hook(sessionState([...items, child, nested, denied, deniedDescendant], { main: nested.id })),
++      useWorkspaces: hook(workspaceState([workspace('alpha', items.map(item => item.id))])),
++      useSessionAccess: (id, action) => id !== denied.id || action !== 'session/follow',
++    })
++    const rows = screen.getAllByRole('treeitem')
++    const parentIndex = rows.findIndex(row => row.dataset.rowKey === 'session:session-53')
++    expect(parentIndex).toBeGreaterThan(0)
++    expect(rows.slice(parentIndex, parentIndex + 3).map(row => row.dataset.rowKey)).toEqual([
++      'session:session-53', 'session:child', 'session:nested',
++    ])
++    expect(rows[parentIndex + 2]?.getAttribute('aria-level')).toBe('3')
++    expect(rows[parentIndex + 2]?.getAttribute('aria-selected')).toBe('true')
++    expect(screen.queryByText('denied')).toBeNull()
++    expect(screen.queryByText('descendant of denied')).toBeNull()
++    expect(screen.queryByText('session-54')).toBeNull()
++  })
++
+   it.each([false, true])('expands 17 ordinary sessions five at a time and resets after the final partial batch (blank: %s)', (withBlank) => {
+     const ordinary = Array.from({ length: 17 }, (_, index) => summary(`session-${index + 1}`, 17 - index))
+     const blank = summary('blank', 18, { blank: true })
+@@ -2195,6 +2236,25 @@ describe('WorkspaceBrowser', () => {
+     expect(b.store.getSnapshot().sessionOrderByAccount.alpha).toEqual(['two', 'one', 'three'])
+   })
+ 
++  it('clears a pending Session insertion when a drag moves over a subagent row', () => {
++    const child = summary('child', 0, { origin: 'subagent', parentId: sid('three') })
++    const b = mount({
++      useSessions: hook(sessionState([summary('one', 3), summary('two', 2), summary('three', 1), child])),
++      useWorkspaces: hook(workspaceState([workspace('alpha', ['one', 'two', 'three'])])),
++    })
++    fireEvent.click(screen.getByText('alpha'))
++    const byKey = (id: string) => screen.getAllByRole('treeitem').find(row => row.dataset.rowKey === `session:${id}`)!
++    fireEvent.click(screen.getByRole('button', { name: '子会话' }))
++    const one = byKey('one')
++    fireEvent.dragStart(one, { dataTransfer: dragData() })
++    fireDrag(byKey('three'), 'dragOver', 1)
++    expect(byKey('three').className).toContain(rowCss.dropAfter)
++    fireDrag(byKey('child'), 'dragOver', 1)
++    expect(byKey('three').className).not.toContain(rowCss.dropAfter)
++    fireEvent.dragEnd(one)
++    expect(b.store.getSnapshot().sessionOrderByAccount.alpha).toBeUndefined()
++  })
++
+   it('drags a pinned row by moving its position in the complete Session sequence', () => {
+     const sessions = sessionState([
+       summary('one', 4), summary('two', 3), summary('three', 2), summary('four', 1),
+diff --git a/packages/client/ui-workspace/tests/workspaces-service.client.spec.ts b/packages/client/ui-workspace/tests/workspaces-service.client.spec.ts
+index f4e5bdca..a24b93c9 100644
+--- a/packages/client/ui-workspace/tests/workspaces-service.client.spec.ts
++++ b/packages/client/ui-workspace/tests/workspaces-service.client.spec.ts
+@@ -798,6 +798,21 @@ describe('UiWorkspaceService', () => {
+     })
+   })
+ 
++  it('starts a new session in the workspace of the open child’s parent', async () => {
++    const parent = summary('parent', { updatedAt: 1 })
++    const child = summary('child', { origin: 'subagent', parentId: parent.id })
++    const recent = summary('recent', { updatedAt: 2 })
++    const b = bench({
++      sessions: sessionState([parent, child, recent]),
++      workspaces: workspaceState([workspace('parent-home', [parent.id]), workspace('recent-home', [recent.id])]),
++    })
++    b.uiWorkspace.openSession(child.id)
++    b.uiWorkspace.startSession()
++    await vi.waitFor(() => {
++      expect(b.sessions.retain).toHaveBeenLastCalledWith(sid('created-parent-home'), { source: 'mainView' })
++    })
++  })
++
+   it('opens nothing when a New Session request has no Workspace to open', () => {
+     const b = bench()
+ 

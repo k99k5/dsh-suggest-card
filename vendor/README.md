@@ -1,0 +1,7 @@
+# 工作区列表
+
+插件包含基于 DeepSeek Harness `dsh-v0.2.2-rc.5`（`9c2670d3bce5275e0d1610272958121af87787bb`）的 MIT 许可工作区列表实现。插件包通过 DSH 组合机制接管同版本列表，不改写桌面安装文件，也不操作宿主 DOM。
+
+[上游源码](https://github.com/deepseek-ai/deepseek-harness/tree/dsh-v0.2.2-rc.5/packages/client/ui-workspace)的改动与回归测试见本目录的 `workspace-subagent-sessions.patch`。安装和运行插件不需要应用这份维护者补丁。生成器使用本插件名登记样式，使 DSH 能按实际归属撤下旧样式。
+
+维护时，把补丁应用到对应标签的临时检出，执行上游的 `pnpm install --frozen-lockfile` 和 `pnpm run build:artifacts`。回到本仓库后执行 `node scripts/import-workspace-client.mjs <checkout>`，再执行 `npm run build`。包版本或上游模块包装不匹配时，导入脚本会报错退出。

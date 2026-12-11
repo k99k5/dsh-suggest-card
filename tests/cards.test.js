@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {closingDecision, taskCard, initial, fold, toolName} from '../logic.js';
 import {apply} from '../index.js';
-import {deliver, reviewedCard, reviewRouteForCard, taskActions, viewForTail} from '../actions.js';
+import {createChildSession, currentReceipt, deliver, reviewedCard, reviewRouteForCard, taskActions, viewForTail} from '../actions.js';
 
 const task={kind:'next_task',title:'核对列名',description:'检查导出表格的列名和说明。'};
 for(const [q,labels] of [
@@ -80,8 +80,8 @@ test('明确询问执行位置时，有任务才提供真正的会话路由',asy
     const ask=ev('assistant/message',{message:{content:[{type:'text',text}]}});
     const routed=run(start,offer,result,ask,end).visible.card;
     assert.deepEqual(routed,placement);
-    const {ctx,calls}=setup();const target=taskActions(routed.kind).at(-1);
-    await deliver(ctx,{requestId:'placement'},target,routed.title+'\n\n'+routed.description,origin,()=>{});
+    const {ctx,calls,create}=setup();const target=taskActions(routed.kind,true).at(-1);
+    await deliver(ctx,{requestId:'placement'},target,routed.title+'\n\n'+routed.description,origin,()=>{},create);
     assert.equal(calls[0][0],'create');assert.deepEqual(calls.at(-1),['open','child']);
     const question=run(start,ask,end).visible.card;
     assert.equal(question.kind,'question');assert.equal(reviewRouteForCard(question,route),route);
@@ -106,16 +106,22 @@ test('开放问题中的“还是”不会产生选项或盖住独立建议',()=
 function setup(){
   const calls=[]; let reject=false;
   const session={getSnapshot:()=>({openState:'open'}),prompt:async(...args)=>{calls.push(['prompt',...args]);return reject?{ok:false,error:{message:'offline'}}:{ok:true,value:{accepted:true}};}};
-  const ctx={sessions:{create:async opts=>{calls.push(['create',opts]);return 'child';},using:async(id,opts,cb)=>{calls.push(['using',id]);return cb({binding:{session}});}},uiWorkspace:{openSession:id=>calls.push(['open',id])}};
-  return {ctx,calls,failure:v=>{reject=v;}};
+  const ctx={sessions:{using:async(id,opts,cb)=>{calls.push(['using',id]);return cb({binding:{session}});}},uiWorkspace:{openSession:id=>calls.push(['open',id])}};
+  return {ctx,calls,create:async(_sessions,parentId,id)=>{calls.push(['create',parentId,id]);return 'child';},failure:v=>{reject=v;}};
 }
-const origin={id:'parent',options:{workspaceId:'ws'}};
-test('独立建议只发送到原会话，只有选择会话卡提供新会话操作',async()=>{
-  const {ctx,calls}=setup(), text=task.title+'\n\n'+task.description;
-  assert.deepEqual(taskActions('next_task'),['here']);
-  for(const place of taskActions('next_task'))await deliver(ctx,{requestId:'offer'},place,text,origin,()=>{});
-  assert.deepEqual(calls,[['using','parent'],['prompt',[{type:'text',text}],'queue',undefined,'offer']]);
-  assert.deepEqual(taskActions('session_choice'),['here','new']);
+const origin={id:'parent'};
+test('普通建议提供次要的新会话操作，两个按钮各自只向所选会话发送正文',async()=>{
+  const text=task.title+'\n\n'+task.description;
+  const [newSession,here]=taskActions(task.kind,true);
+  assert.deepEqual(taskActions(task.kind,true),['new','here']);
+  assert.deepEqual(taskActions(task.kind,false),['here']);
+  const current=setup();
+  await deliver(current.ctx,{requestId:'offer'},here,text,origin,()=>{});
+  assert.deepEqual(current.calls,[['using','parent'],['prompt',[{type:'text',text}],'queue',undefined,'offer']]);
+  const fresh=setup(), attempt={requestId:'offer'};
+  await deliver(fresh.ctx,attempt,newSession,text,origin,()=>{},fresh.create);
+  assert.deepEqual(fresh.calls,[['create','parent',attempt.candidate],['using','child'],['prompt',[{type:'text',text}],'queue',undefined,'offer'],['open','child']]);
+  assert.deepEqual(taskActions('session_choice',false),['here','new']);
 });
 test('正文序号和结束序号不同，仍匹配到正确回合',()=>{
   const view=run(start,answer,end).visible;
@@ -123,22 +129,41 @@ test('正文序号和结束序号不同，仍匹配到正确回合',()=>{
   assert.equal(viewForTail({seq:6,turn:{end:{seq:12}}},view),null);
 });
 test('创建失败未尝试发送；重试复用候选会话 ID',async()=>{
-  const a={requestId:'r'},ids=[];const ctx={sessions:{create:async o=>{ids.push(o.sessionId);throw Error('create failed');}}};
-  for(let n=0;n<2;n++) await assert.rejects(deliver(ctx,a,'new','t',origin,()=>{}));
-  assert.ok(ids[0]);assert.equal(ids[0],ids[1]);assert.ok(!a.possiblySent);
+  const a={requestId:'r'},ids=[];
+  const fail=async (_sessions,_parent,id)=>{ids.push(id);throw Error('create failed');};
+  for(let n=0;n<2;n++) await assert.rejects(deliver({sessions:{}},a,'new','t',origin,()=>{},fail));
+  assert.match(ids[0],/^suggest-child-/);assert.equal(ids[0],ids[1]);assert.ok(!a.possiblySent);
+});
+test('创建子会话只发送标识并等待目录确认父子关系',async()=>{
+  let list={byId:{}};
+  const sessions={list:{getSnapshot:()=>list},refresh:async()=>{list={byId:{child:{parentId:'parent'}}};}};
+  const created=await createChildSession(sessions,'parent','child',async(path,options)=>{
+    assert.equal(path,'api/dsh-suggest-card.child-session');
+    assert.equal(options.method,'POST');
+    assert.deepEqual(JSON.parse(options.body),{sessionId:'child',parentId:'parent'});
+    return Response.json({sessionId:'child'});
+  });
+  assert.equal(created,'child');
+  await assert.rejects(createChildSession(sessions,'other','child',async()=>Response.json({sessionId:'child'})),/not yet available/);
+});
+test('旧版未发送的回执可以重新创建，可能已发送的回执不能改投',()=>{
+  const receipt={action:'new',candidate:'old',target:'old'};
+  assert.deepEqual(currentReceipt(receipt),{});
+  assert.equal(currentReceipt({...receipt,possiblySent:true}).legacyUnconfirmed,true);
+  assert.equal(currentReceipt({...receipt,done:true}).done,true);
 });
 test('新会话点击后直接发送，收到回执再导航',async()=>{
-  const {ctx,calls}=setup(), a={requestId:'id'};
-  await deliver(ctx,a,'new','标题\n\n说明',origin,()=>{});
-  assert.deepEqual(calls,[['create',{workspaceId:'ws',sessionId:a.candidate}],['using','child'],['prompt',[{type:'text',text:'标题\n\n说明'}],'queue',undefined,'id'],['open','child']]);assert.equal(a.done,true);
+  const {ctx,calls,create}=setup(), a={requestId:'id'};
+  await deliver(ctx,a,'new','标题\n\n说明',origin,()=>{},create);
+  assert.deepEqual(calls,[['create','parent',a.candidate],['using','child'],['prompt',[{type:'text',text:'标题\n\n说明'}],'queue',undefined,'id'],['open','child']]);assert.equal(a.done,true);
 });
 test('当前会话只发送原文，不新建、切换或读写草稿',async()=>{
   const {ctx,calls}=setup();await deliver(ctx,{requestId:'id'},'here','暂时不用',origin,()=>{});
   assert.deepEqual(calls,[['using','parent'],['prompt',[{type:'text',text:'暂时不用'}],'queue',undefined,'id']]);
 });
 test('未确认的发送重试复用已建会话和请求标识',async()=>{
-  const {ctx,calls,failure}=setup(),a={requestId:'id'};failure(true);
-  await assert.rejects(deliver(ctx,a,'new','t',origin,()=>{}),/offline/);assert.ok(!a.done);
-  failure(false);await deliver(ctx,a,'new','t',origin,()=>{});
+  const {ctx,calls,failure,create}=setup(),a={requestId:'id'};failure(true);
+  await assert.rejects(deliver(ctx,a,'new','t',origin,()=>{},create),/offline/);assert.ok(!a.done);
+  failure(false);await deliver(ctx,a,'new','t',origin,()=>{},create);
   assert.equal(calls.filter(c=>c[0]==='create').length,1);assert.deepEqual(calls.filter(c=>c[0]==='prompt').map(c=>c.at(-1)),['id','id']);
 });

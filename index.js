@@ -1,6 +1,7 @@
 import {z} from 'zod';
 import Schema from '@deepseek-ai/schemastery';
 import {installReviews} from './review.js';
+import {installChildSessionRoute} from './child-session-host.js';
 import {fold, initial, projectionKey, taskCard, toolName} from './logic.js';
 
 export const inject = ['sessionProjections','tools','systemPrompt','llm','connection'];
@@ -12,6 +13,7 @@ const visible = z.object({seq:z.number(),card:z.union([task,question]).nullable(
 export async function apply(ctx, config) {
   const enabled = () => config.enabled.get();
   installReviews(ctx,config);
+  ctx.inject(['sessions','sessionPersistence','workspaceRegistry'], child => {installChildSessionRoute(child,enabled);});
   ctx.inject(['settings'], child => {child.effect(()=>child.settings.configure({auto:false}, ctx.fiber));});
   await ctx.sessionProjections.register({key:projectionKey,stateVersion:2,
     stateSchema:z.object({turn:z.number().nullable(),pending:z.object({id:z.string(),card:task}).nullable(),task:task.nullable(),question:question.nullable(),visible}),

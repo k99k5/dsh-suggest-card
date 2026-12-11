@@ -1,4 +1,5 @@
 import {asksWhere} from './logic.js';
+import {childSessionPath,isChildSessionId,newChildSessionId} from './child-session.js';
 
 export function viewForTail(owner, view) {
   return view && view.seq === owner.turn.end?.seq ? view : null;
@@ -14,18 +15,44 @@ export function reviewedCard(local, reviewed) {
   return local && reviewed?.kind !== 'session_choice' ? local : reviewed ?? local;
 }
 
-export function taskActions(kind) {
-  return kind === 'session_choice' ? ['here','new'] : ['here'];
+export function taskActions(kind, allowNew) {
+  if (kind === 'next_task') return allowNew ? ['new','here'] : ['here'];
+  return ['here','new'];
 }
 
-// The target and request id survive a failed acknowledgement. A retry must not
-// create a second session or queue the same text twice.
-export async function deliver(ctx, attempt, placement, text, origin, remember) {
+export function currentReceipt(receipt) {
+  if (receipt.done || receipt.dismissed || receipt.action !== 'new' || isChildSessionId(receipt.candidate)) return receipt;
+  if (receipt.possiblySent) return {...receipt, legacyUnconfirmed:true};
+  return {};
+}
+
+export async function createChildSession(sessions, parentId, sessionId, request = fetch) {
+  const response = await request(childSessionPath, {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({parentId,sessionId})});
+  const receipt = await response.json().catch(() => null);
+  if (!response.ok || receipt?.sessionId !== sessionId) {
+    const messages = {
+      'parent-unavailable':'Parent session unavailable',
+      'session-archived':'The parent or child session is archived',
+      'child-conflict':'The child session could not be matched',
+      'workspace-attach-failed':'The child could not be added to its workspace',
+    };
+    throw Error(Object.hasOwn(messages,receipt?.error) ? messages[receipt.error] : 'Child session unavailable');
+  }
+  const known = () => sessions.list.getSnapshot().byId[sessionId]?.parentId === parentId;
+  if (!known()) await sessions.refresh();
+  // The first refresh may join a catalog request that started before creation.
+  if (!known()) await sessions.refresh();
+  if (!known()) throw Error('Child session not yet available');
+  return sessionId;
+}
+
+// Once created, retry the same target and request id without queueing twice.
+export async function deliver(ctx, attempt, placement, text, origin, remember, createChild = createChildSession) {
   if (!attempt.target) {
     if (placement === 'new') {
-      attempt.candidate ??= crypto.randomUUID();
+      if (!isChildSessionId(attempt.candidate)) attempt.candidate = newChildSessionId();
       remember();
-      attempt.target = await ctx.sessions.create({...origin.options,sessionId:attempt.candidate});
+      attempt.target = await createChild(ctx.sessions,origin.id,attempt.candidate);
     } else attempt.target = origin.id;
     remember();
   }

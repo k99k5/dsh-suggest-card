@@ -1,3 +1,8 @@
+# 停用整个插件包时，内置工作区列表恢复。
+- id: ui-workspace
+  name: '@deepseek-ai/dsh-client-ui-workspace'
+  disabled: true
+
 - insert:
     - id: dsh-suggest-card
       name: '@k99k5/dsh-suggest-card'

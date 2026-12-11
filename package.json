@@ -1,10 +1,11 @@
 {
   "name": "@k99k5/dsh-suggest-card",
-  "version": "0.0.5",
+  "version": "0.0.6",
   "license": "LGPL-3.0-only",
   "repository": {"type":"git","url":"git+https://github.com/k99k5/dsh-suggest-card.git"},
   "publishConfig": {"access":"public","registry":"https://registry.npmjs.org/"},
   "type": "module",
+  "engines": {"dsh": "0.2.2-rc.5"},
   "description": "Contextual task cards and decision replies for DeepSeek Harness",
   "keywords": [
     "deepseek-harness",
@@ -22,6 +23,8 @@
   },
   "files": [
     "index.js",
+    "child-session.js",
+    "child-session-host.js",
     "logic.js",
     "review.js",
     "client.js",
@@ -49,9 +52,20 @@
       "platform": "web",
       "immediately": true,
       "inject": [
+        "@deepseek-ai/dsh-api-remote-access",
+        "@deepseek-ai/dsh-api-remotes",
+        "@deepseek-ai/dsh-api-session-controller",
+        "@deepseek-ai/dsh-api-workspace-controller",
+        "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-client-shortcuts",
         "@deepseek-ai/dsh-client-ui-chat",
+        "@deepseek-ai/dsh-client-ui-context-menu",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-session",
         "@deepseek-ai/dsh-client-ui-settings",
-        "@deepseek-ai/dsh-client-ui-workspace",
+        "@deepseek-ai/dsh-client-ui-sidebar",
         "@deepseek-ai/dsh-client-locale"
       ]
     }

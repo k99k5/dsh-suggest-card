@@ -1,6 +1,7 @@
-import {deliver, reviewedCard, reviewRouteForCard, taskActions, viewForTail} from './actions.js';
+import {currentReceipt, deliver, reviewedCard, reviewRouteForCard, taskActions, viewForTail} from './actions.js';
 import {createSettings,settingsCopy,visibleCard} from './settings.js';
 import {cardMarkdown} from './card-markdown.js';
+import {createWorkspaceClient} from './vendor/ui-workspace.generated.js';
 
 const ns = 'dsh-suggest-card';
 const css = `
@@ -31,16 +32,27 @@ const css = `
 .dsc-note{color:var(--dsw-alias-label-secondary);margin-top:5px}.dsc-error{color:var(--dsw-alias-state-error-primary)}
 `;
 const dict = {
-  zh:{next:'下一步建议',placement:'选择会话',here:'在这里做',new:'在新会话中开始',close:'关闭建议',sent:'已发送',busy:'正在发送…',failed:'未确认发送，请重试：',reply:'快捷回复',replyHint:'请选择本轮问题的答复。',unavailable:'当前不可发送'},
-  en:{next:'Suggested next step',placement:'Choose a session',here:'Do it here',new:'Start in a new session',close:'Dismiss suggestion',sent:'Sent',busy:'Sending…',failed:'Delivery not confirmed. Retry: ',reply:'Quick reply',replyHint:'Choose a reply to the question above.',unavailable:'Sending unavailable'}
+  zh:{next:'下一步建议',placement:'选择会话',here:'在这里做',new:'在子会话中开始',close:'关闭建议',sent:'已发送',busy:'正在发送…',failed:'未确认发送，请重试：',attachFailed:'会话已创建，但未能加入工作区，任务未发送。',reply:'快捷回复',replyHint:'请选择本轮问题的答复。',unavailable:'当前不可发送'},
+  en:{next:'Suggested next step',placement:'Choose a session',here:'Do it here',new:'Start in a child session',close:'Dismiss suggestion',sent:'Sent',busy:'Sending…',failed:'Delivery not confirmed. Retry: ',attachFailed:'The session was created but could not be added to the workspace. The task was not sent.',reply:'Quick reply',replyHint:'Choose a reply to the question above.',unavailable:'Sending unavailable'}
 };
 
 window.__ModuleLoader__.load({id:'@k99k5/dsh-suggest-card',factory(require){
   const React = require('react'), h = React.createElement;
-  return {inject:['slots','locale','sessions','uiWorkspace','configForms'],apply(ctx){
+  const workspace = createWorkspaceClient(require);
+  return {inject:workspace.inject,apply(ctx){
+    workspace.apply(ctx);
+    ctx.inject(['slots','locale','sessions','uiWorkspace','configForms'],installCards);
+  }};
+
+  function installCards(ctx){
     const uiLocale = `${ns}.ui`;
     ctx.effect(()=>ctx.locale.register(uiLocale,{zh:{...dict.zh,...settingsCopy.zh},en:{...dict.en,...settingsCopy.en}}));
+    ctx.effect(()=>ctx.locale.register(`${uiLocale}.receipts`, {
+      zh:{legacy:'旧版可能已发送这项任务，请在原来创建的会话中确认。'},
+      en:{legacy:'An earlier version may have already sent this task. Check the session it created.'},
+    }));
     const t = ctx.locale.bind(uiLocale);
+    const tReceipt = ctx.locale.bind(`${uiLocale}.receipts`);
     const {Page,useSettings}=createSettings(React,ctx.configForms.get(ns),t);
     const TaskCopy=React.memo(function TaskCopy({title,description}){
       return h('div',{className:'dsc-copy'},
@@ -51,14 +63,14 @@ window.__ModuleLoader__.load({id:'@k99k5/dsh-suggest-card',factory(require){
     // Only opaque routing receipts are stored, never task text or replies.
     const memory = new Map(), locks = new Set();
     function save(key, state){ memory.set(key,state); try {sessionStorage.setItem(key,JSON.stringify(state));} catch {} }
-    function load(key){ if(memory.has(key)) return memory.get(key); try {return JSON.parse(sessionStorage.getItem(key)) || {};} catch {return {};} }
+    function load(key){ if(memory.has(key)) return memory.get(key); try {return currentReceipt(JSON.parse(sessionStorage.getItem(key)) || {});} catch {return {};} }
     function Card({card, origin, identity, allowHere, allowNew}){
       const [receipt,setReceipt] = React.useState(()=>load(identity));
       const [busy,setBusy] = React.useState(false), [error,setError] = React.useState('');
       const remember = state => {save(identity,state);setReceipt({...state});};
       async function send(where, text, action){
         const prior = load(identity);
-        if(locks.has(identity) || prior.done || prior.dismissed || (where==='new' ? !allowNew : !allowHere) || (prior.possiblySent && prior.action!==action)) return;
+        if(locks.has(identity) || prior.done || prior.dismissed || prior.legacyUnconfirmed || (where==='new' ? !allowNew : !allowHere) || (prior.possiblySent && prior.action!==action)) return;
         locks.add(identity);setBusy(true);setError('');
         try {
           const attempt = prior.action===action ? {...prior} : {action,requestId:crypto.randomUUID()};
@@ -70,7 +82,7 @@ window.__ModuleLoader__.load({id:'@k99k5/dsh-suggest-card',factory(require){
       if(receipt.dismissed) return null;
       if(receipt.done) return h('div',{className:'dsc-wrap dsc-note',role:'status'}, t('sent'));
       const text = card.kind==='question' ? '' : `${card.title}\n\n${card.description}`;
-      const disabled = (action, where) => busy || !!(receipt.possiblySent && receipt.action!==action) || (where==='new' ? !allowNew : !allowHere);
+      const disabled = (action, where) => busy || receipt.legacyUnconfirmed || !!(receipt.possiblySent && receipt.action!==action) || (where==='new' ? !allowNew : !allowHere);
       const btn = (label,action,where,value,primary) => h('button',{type:'button',key:action,className:'dsc-btn'+(primary?' dsc-primary':''),disabled:disabled(action,where),onClick:()=>send(where,value,action)},label);
       let content;
       if(card.kind==='question') content=h('div',{className:'dsc-card',role:'group','aria-label':card.description||t('reply')},
@@ -79,16 +91,18 @@ window.__ModuleLoader__.load({id:'@k99k5/dsh-suggest-card',factory(require){
         h('div',{className:'dsc-replies'},card.labels.map((label,i)=>btn(label,String(i),'here',label,i===0))));
       else {
         const isNext=card.kind==='next_task';
+        const primary=isNext?'here':'new';
         const close=h('button',{type:'button',className:'dsc-close',disabled:busy,title:t('close'),'aria-label':t('close'),onClick:()=>remember({dismissed:true})},'×');
         content=h('div',{className:isNext?'dsc-card dsc-next':'dsc-card',role:'group','aria-label':card.title},
           h('div',{className:isNext?'dsc-caption dsc-caption-next':'dsc-caption'},t(isNext?'next':'placement'),isNext&&close),
           h('div',{className:'dsc-body'},
             h(TaskCopy,{title:card.title,description:card.description}),
             !isNext&&close),
-          h('div',{className:'dsc-actions'},h('div',{className:'dsc-placements'},taskActions(card.kind).map(where=>btn(t(where),where,where,text,isNext||where==='new')))));
+          h('div',{className:'dsc-actions'},h('div',{className:'dsc-placements'},taskActions(card.kind,allowNew).map(where=>btn(t(where),where,where,text,where===primary)))));
       }
-      const denied = !allowHere && !(card.kind==='session_choice' && allowNew);
-      return h('div',{className:'dsc-wrap'},h('style',null,css),content,h('div',{role:'status',className:'dsc-note'+(error?' dsc-error':'')},error?t('failed')+error:busy?t('busy'):denied?t('unavailable'):null));
+      const denied = !allowHere && (card.kind==='question' || !allowNew);
+      const failure = error ? t('failed')+error : receipt.legacyUnconfirmed ? tReceipt('legacy') : '';
+      return h('div',{className:'dsc-wrap'},h('style',null,css),content,h('div',{role:'status',className:'dsc-note'+(failure?' dsc-error':'')},failure || (busy?t('busy'):denied?t('unavailable'):null)));
     }
     function Reviewed({lookup,local,...props}){
       const [result,setResult]=React.useState(null);
@@ -105,13 +119,12 @@ window.__ModuleLoader__.load({id:'@k99k5/dsh-suggest-card',factory(require){
       const allowHere = p.useAccess('session/prompt');
       const allowCreate = p.useRemoteAccess('session/create');
       const cwd = p.useSessions(v=>v.byId[p.sessionId]?.cwd);
-      const workspaceId = p.useWorkspaces(v=>v.items.find(w=>w.sessionIds.includes(p.sessionId))?.workspaceId);
       if(!view || !visibleCard(settings)) return null;
       const lookup=`${p.sessionId}:${view.seq}`,route=reviewRouteForCard(view.card,settings.value.reviewModel);
       const identity=`${ns}:${lookup}:${route||'local'}`;
-      const props={key:identity,identity,allowHere,allowNew:allowHere&&allowCreate&&!!(workspaceId||cwd),origin:{id:p.sessionId,options:workspaceId?{workspaceId}:{cwd}}};
+      const props={key:identity,identity,allowHere,allowNew:allowHere&&allowCreate&&!!cwd,origin:{id:p.sessionId}};
       return route?h(Reviewed,{...props,lookup,local:view.card}):view.card?h(Card,{...props,card:view.card}):null;
     }
     ctx.slots.inject('conversation.chat.turnTail',()=>ctx.slots.register({name:'conversation.chat.turnTail',id:ns,order:-5},Tail));
-  }};
+  }
 }});
