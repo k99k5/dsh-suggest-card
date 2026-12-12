@@ -15,6 +15,12 @@ export function reviewedCard(local, reviewed) {
   return local && reviewed?.kind !== 'session_choice' ? local : reviewed ?? local;
 }
 
+export function cardForChildSessions(card, enabled) {
+  if (enabled) return card;
+  if (card?.kind === 'session_choice') return {...card,kind:'next_task'};
+  return asksWhere(card) ? null : card;
+}
+
 export function taskActions(kind, allowNew) {
   if (kind === 'next_task') return allowNew ? ['new','here'] : ['here'];
   return ['here','new'];
@@ -24,6 +30,10 @@ export function currentReceipt(receipt) {
   if (receipt.done || receipt.dismissed || receipt.action !== 'new' || isChildSessionId(receipt.candidate)) return receipt;
   if (receipt.possiblySent) return {...receipt, legacyUnconfirmed:true};
   return {};
+}
+
+export function childRetryDisabled(receipt, childSessions) {
+  return !childSessions && receipt.action === 'new' && receipt.possiblySent === true;
 }
 
 export async function createChildSession(sessions, parentId, sessionId, request = fetch) {

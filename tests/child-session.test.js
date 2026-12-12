@@ -1,19 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {installChildSessionRoute} from '../child-session-host.js';
+import {apply} from '../index.js';
 import {newChildSessionId} from '../child-session.js';
 
-function fixture() {
+async function fixture() {
   const cwd = 'C:\\work';
   const headers = new Map([['parent',{id:'parent',cwd}],['other',{id:'other',cwd}]]);
   const writes = [], attached = ['parent','other'];
-  let route, failAttach = false, owner = true;
+  let route, failAttach = false, owner = true, enabled = true, childSessions = true;
   const workspace = {path:cwd,sessionIds:attached,async attachSession(id) {
     if (failAttach) throw Error('failed');
     if (!attached.includes(id)) attached.push(id);
   }};
-  installChildSessionRoute({
-    connection:{admit:()=>({peer:{principal:{kind:owner?'owner':'guest'}}}),fetch:{register(spec){route=spec;}}},
+  await apply({
+    connection:{admit:()=>({peer:{principal:{kind:owner?'owner':'guest'}}}),fetch:{register(spec){if(spec.methods.includes('POST'))route=spec;}}},
+    effect(){},on(){},inject(names,install){if(names.includes('sessions'))install(this);},
+    sessionProjections:{register(){}},tools:{register(){}},systemPrompt:{section(){}},
     sessions:{get:()=>undefined,prepare:(id,{meta})=>({header:{id,isSeeded:false,...meta}})},
     get:()=>({resolve:async()=>({id:'standard'})}),
     workspaceRegistry:{archivedSessionIds:[],list:()=>[workspace]},
@@ -21,15 +23,16 @@ function fixture() {
       writes.push(header);
       return {async flush(){headers.set(header.id,header);},async close(){}};
     }},logger:{warn(){}},
-  },()=>true);
+  },{enabled:{get:()=>enabled},childSessions:{get:()=>childSessions},reviewModel:{get:()=>''}});
   const post = (parentId,sessionId) => route.fetch(new Request('http://localhost'+route.path,{
     method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({parentId,sessionId,cwd:'untrusted'}),
   }));
-  return {post,writes,headers,attached,fail:value=>{failAttach=value;},owner:value=>{owner=value;}};
+  return {post,writes,headers,attached,fail:value=>{failAttach=value;},owner:value=>{owner=value;},
+    enableCards:value=>{enabled=value;},enableChildren:value=>{childSessions=value;}};
 }
 
 test('同一个操作只创建一个普通子会话，目录和预设由宿主决定',async()=>{
-  const f=fixture(), id=newChildSessionId();
+  const f=await fixture(), id=newChildSessionId();
   const receipts=await Promise.all([f.post('parent',id),f.post('parent',id)]);
   for (const receipt of receipts) assert.deepEqual(await receipt.json(),{sessionId:id});
   assert.deepEqual(f.writes,[{id,isSeeded:false,cwd:'C:\\work',parentSession:'parent',agentPreset:'standard'}]);
@@ -38,7 +41,7 @@ test('同一个操作只创建一个普通子会话，目录和预设由宿主�
 });
 
 test('加入工作区失败后复用已持久化的子会话重试，非所有者不创建会话',async()=>{
-  const f=fixture(), id=newChildSessionId();
+  const f=await fixture(), id=newChildSessionId();
   f.owner(false);
   assert.equal((await f.post('parent',id)).status,403);
   assert.equal(f.writes.length,0);
@@ -49,4 +52,19 @@ test('加入工作区失败后复用已持久化的子会话重试，非所有�
   assert.deepEqual(await (await f.post('parent',id)).json(),{sessionId:id});
   assert.equal(f.writes.length,1);
   assert.ok(f.attached.includes(id));
+});
+
+test('任一开关关闭时宿主拒绝创建，恢复后无需重新注册路由',async()=>{
+  const f=await fixture(), id=newChildSessionId();
+  f.enableChildren(false);
+  assert.equal((await f.post('parent',id)).status,403);
+  f.enableChildren(true);
+  f.enableCards(false);
+  assert.equal((await f.post('parent',id)).status,403);
+  assert.equal(f.writes.length,0);
+  f.enableCards(true);
+  assert.equal((await f.post('parent',id)).status,200);
+  f.enableChildren(false);
+  assert.equal((await f.post('parent',id)).status,403);
+  assert.equal(f.writes.length,1);
 });

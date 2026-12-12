@@ -5,15 +5,16 @@ import {installChildSessionRoute} from './child-session-host.js';
 import {fold, initial, projectionKey, taskCard, toolName} from './logic.js';
 
 export const inject = ['sessionProjections','tools','systemPrompt','llm','connection'];
-export const Config = Schema.object({enabled:Schema.boolean().default(true).volatile(),reviewModel:Schema.string().default('').volatile()});
+export const Config = Schema.object({enabled:Schema.boolean().default(true).volatile(),childSessions:Schema.boolean().default(true).volatile(),reviewModel:Schema.string().default('').volatile()});
 const task = z.object({kind:z.enum(['next_task','session_choice']),title:z.string(),description:z.string()});
 const question = z.object({kind:z.literal('question'),labels:z.array(z.string()),description:z.string().optional()});
 const visible = z.object({seq:z.number(),card:z.union([task,question]).nullable()}).nullable();
 
 export async function apply(ctx, config) {
   const enabled = () => config.enabled.get();
+  const childSessions = () => config.childSessions.get();
   installReviews(ctx,config);
-  ctx.inject(['sessions','sessionPersistence','workspaceRegistry'], child => {installChildSessionRoute(child,enabled);});
+  ctx.inject(['sessions','sessionPersistence','workspaceRegistry'], child => {installChildSessionRoute(child,()=>enabled()&&childSessions());});
   ctx.inject(['settings'], child => {child.effect(()=>child.settings.configure({auto:false}, ctx.fiber));});
   await ctx.sessionProjections.register({key:projectionKey,stateVersion:2,
     stateSchema:z.object({turn:z.number().nullable(),pending:z.object({id:z.string(),card:task}).nullable(),task:task.nullable(),question:question.nullable(),visible}),
@@ -25,7 +26,9 @@ export async function apply(ctx, config) {
   ctx.systemPrompt.section({name:'suggest-card-usage',order:810, text:()=>enabled() ? [
     'Continue in the current session by default. For an actual confirmation or choice, ask one standalone question on the final line for quick replies; do not call offer_task_card.',
     'Use offer_task_card(kind=next_task) only for useful independent follow-up work, not for an ordinary continuation or an already assigned task.',
-    'Use session_choice only if the user explicitly asks to choose where an unstarted task runs or leaves that specific placement decision open. Do not introduce a choice just because the task is independent. Once placement is chosen, proceed without asking again.',
+    childSessions()
+      ? 'Use session_choice only if the user explicitly asks to choose where an unstarted task runs or leaves that specific placement decision open. Do not introduce a choice just because the task is independent. Once placement is chosen, proceed without asking again.'
+      : 'Child sessions are disabled for suggestion cards. Do not use session_choice; handle any request to choose a different session in plain text.',
     'Offer at most one card; do not combine it with a decision question or offer routine cards every turn.'
   ].filter(Boolean).join(' ') : ''});
 }

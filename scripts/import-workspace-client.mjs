@@ -1,5 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { withChildSessionPreference } from './workspace-child-sessions.mjs';
 
 const checkout = process.argv[2];
 if (!checkout) throw new Error('Pass the path to the built DeepSeek Harness source checkout');
@@ -34,5 +35,5 @@ if ([...body.matchAll(styleKey)].length !== 3 || body.split(styleOwner).length !
 const ownedBody = body
   .replace(styleKey, (_match, file) => `\`${manifest.name}/${file}.module.css\``)
   .replaceAll(styleOwner, `tag.dataset.plugin=\`${manifest.name}\``);
-const source = `${header}export function createWorkspaceClient(require) {${ownedBody}}\n`;
+const source = `${header}export function createWorkspaceClient(require, useChildSessions) {${withChildSessionPreference(ownedBody)}}\n`;
 writeFileSync(new URL('../vendor/ui-workspace.generated.js', import.meta.url), source);

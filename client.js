@@ -33,6 +33,11 @@
   function reviewedCard(local, reviewed) {
     return local && reviewed?.kind !== "session_choice" ? local : reviewed ?? local;
   }
+  function cardForChildSessions(card, enabled) {
+    if (enabled) return card;
+    if (card?.kind === "session_choice") return { ...card, kind: "next_task" };
+    return asksWhere(card) ? null : card;
+  }
   function taskActions(kind, allowNew) {
     if (kind === "next_task") return allowNew ? ["new", "here"] : ["here"];
     return ["here", "new"];
@@ -41,6 +46,9 @@
     if (receipt.done || receipt.dismissed || receipt.action !== "new" || isChildSessionId(receipt.candidate)) return receipt;
     if (receipt.possiblySent) return { ...receipt, legacyUnconfirmed: true };
     return {};
+  }
+  function childRetryDisabled(receipt, childSessions) {
+    return !childSessions && receipt.action === "new" && receipt.possiblySent === true;
   }
   async function createChildSession(sessions, parentId, sessionId, request = fetch) {
     const response = await request(childSessionPath, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ parentId, sessionId }) });
@@ -130,11 +138,14 @@
 
   // settings.js
   var settingsCopy = {
-    zh: { page: "\u4E0B\u4E00\u6B65\u5EFA\u8BAE", enabled: "\u542F\u7528\u4E0B\u4E00\u6B65\u5EFA\u8BAE", model: "\u68C0\u67E5\u6A21\u578B", local: "\u4E0D\u8C03\u7528\u5916\u90E8\u6A21\u578B", loading: "\u6B63\u5728\u8BFB\u53D6\u8BBE\u7F6E\u2026", unavailableForm: "\u8BBE\u7F6E\u6682\u4E0D\u53EF\u7528", readonly: "\u5F53\u524D\u914D\u7F6E\u53EA\u8BFB", saving: "\u6B63\u5728\u4FDD\u5B58\u2026", saveError: "\u8BBE\u7F6E\u672A\u4FDD\u5B58\uFF0C\u8BF7\u91CD\u8BD5\u3002", catalogError: "\u672A\u80FD\u8BFB\u53D6\u6A21\u578B\u5217\u8868", empty: "\u6682\u65E0\u53EF\u9009\u6A21\u578B", retry: "\u91CD\u65B0\u52A0\u8F7D\u6A21\u578B", privacy: "\u9009\u62E9\u6A21\u578B\u540E\uFF0C\u672C\u8F6E\u7528\u6237\u6587\u5B57\u548C\u6700\u7EC8\u56DE\u590D\u4F1A\u53D1\u9001\u7ED9\u8BE5\u6A21\u578B\uFF0C\u53EF\u80FD\u4EA7\u751F\u8D39\u7528\u3002", reviewError: "\u672C\u8F6E\u5EFA\u8BAE\u68C0\u67E5\u672A\u5B8C\u6210\u3002" },
-    en: { page: "Next step cards", enabled: "Enable next step cards", model: "Review model", local: "No external model", loading: "Loading settings\u2026", unavailableForm: "Settings unavailable", readonly: "These settings are read-only", saving: "Saving\u2026", saveError: "Settings not saved. Try again.", catalogError: "Could not load models", empty: "No models available", retry: "Reload models", privacy: "Selecting a model sends the user text and final reply from each turn to that model. Charges may apply.", reviewError: "The suggestion check did not complete." }
+    zh: { page: "\u4E0B\u4E00\u6B65\u5EFA\u8BAE", enabled: "\u542F\u7528\u4E0B\u4E00\u6B65\u5EFA\u8BAE", childSessions: "\u542F\u7528\u5B50\u4F1A\u8BDD", model: "\u68C0\u67E5\u6A21\u578B", local: "\u4E0D\u8C03\u7528\u5916\u90E8\u6A21\u578B", loading: "\u6B63\u5728\u8BFB\u53D6\u8BBE\u7F6E\u2026", unavailableForm: "\u8BBE\u7F6E\u6682\u4E0D\u53EF\u7528", readonly: "\u5F53\u524D\u914D\u7F6E\u53EA\u8BFB", saving: "\u6B63\u5728\u4FDD\u5B58\u2026", saveError: "\u8BBE\u7F6E\u672A\u4FDD\u5B58\uFF0C\u8BF7\u91CD\u8BD5\u3002", catalogError: "\u672A\u80FD\u8BFB\u53D6\u6A21\u578B\u5217\u8868", empty: "\u6682\u65E0\u53EF\u9009\u6A21\u578B", retry: "\u91CD\u65B0\u52A0\u8F7D\u6A21\u578B", privacy: "\u9009\u62E9\u6A21\u578B\u540E\uFF0C\u672C\u8F6E\u7528\u6237\u6587\u5B57\u548C\u6700\u7EC8\u56DE\u590D\u4F1A\u53D1\u9001\u7ED9\u8BE5\u6A21\u578B\uFF0C\u53EF\u80FD\u4EA7\u751F\u8D39\u7528\u3002", reviewError: "\u672C\u8F6E\u5EFA\u8BAE\u68C0\u67E5\u672A\u5B8C\u6210\u3002" },
+    en: { page: "Next step cards", enabled: "Enable next step cards", childSessions: "Enable child sessions", model: "Review model", local: "No external model", loading: "Loading settings\u2026", unavailableForm: "Settings unavailable", readonly: "These settings are read-only", saving: "Saving\u2026", saveError: "Settings not saved. Try again.", catalogError: "Could not load models", empty: "No models available", retry: "Reload models", privacy: "Selecting a model sends the user text and final reply from each turn to that model. Charges may apply.", reviewError: "The suggestion check did not complete." }
   };
   function visibleCard(snapshot) {
     return snapshot.status === "ready" && snapshot.value?.enabled === true;
+  }
+  function childSessionsEnabled(snapshot) {
+    return snapshot?.status === "ready" && snapshot.value?.childSessions === true;
   }
   function createSettings(React, form, t2) {
     const h2 = React.createElement, subscribe = (fn2) => form.subscribe(fn2), read = () => form.getSnapshot();
@@ -173,7 +184,8 @@
     `), h2("h2", null, t2("page")), snap.status === "ready" && h2(
         React.Fragment,
         null,
-        h2("label", { className: "dsc-setting" }, t2("enabled"), h2("input", { type: "checkbox", role: "switch", checked: draft.enabled ?? visibleCard(snap), disabled: locked, onChange: (e2) => void change("enabled", e2.target.checked) })),
+        h2("label", { className: "dsc-setting" }, h2("span", null, t2("enabled")), h2("input", { type: "checkbox", role: "switch", checked: draft.enabled ?? visibleCard(snap), disabled: locked, onChange: (e2) => void change("enabled", e2.target.checked) })),
+        h2("label", { className: "dsc-setting" }, h2("span", null, t2("childSessions")), h2("input", { type: "checkbox", role: "switch", checked: draft.childSessions ?? childSessionsEnabled(snap), disabled: locked, onChange: (e2) => void change("childSessions", e2.target.checked) })),
         h2("label", { className: "dsc-setting" }, t2("model"), h2("select", { value: route, disabled: locked, onChange: (e2) => void change("reviewModel", e2.target.value) }, h2("option", { value: "" }, t2("local")), route && !models?.some((m2) => m2.id === route) && h2("option", { value: route }, route), models?.map((m2) => h2("option", { key: m2.id, value: m2.id }, m2.label)))),
         h2("p", null, h2("small", null, t2("privacy"))),
         (catalogError || models?.length === 0) && h2("p", null, t2(catalogError ? "catalogError" : "empty"), " ", h2("button", { type: "button", onClick: () => setLoad((n2) => n2 + 1) }, t2("retry")))
@@ -3264,7 +3276,7 @@
   }
 
   // vendor/ui-workspace.generated.js
-  function createWorkspaceClient(require2) {
+  function createWorkspaceClient(require2, useChildSessions) {
     var module = { exports: {} };
     var exports = module.exports;
     Object.defineProperty(exports, Symbol.toStringTag, { value: `Module` });
@@ -3986,17 +3998,18 @@
         id = row.parentId;
       }
     }
-    function owningSessionGroup(list, workspaces, id) {
+    function owningSessionGroup(list, workspaces, id, childSessions) {
+      if (!childSessions) return id === void 0 ? void 0 : owningGroupKey(workspaces, id);
       const root = workspaceRootSessionId(list, id);
       return root === void 0 ? void 0 : owningGroupKey(workspaces, root);
     }
-    function deriveGroups(list, workspaces, rowState, statuses, view) {
+    function deriveGroups(list, workspaces, rowState, statuses, view, childSessions) {
       const archived = new Set(rowState.archivedSessionIds);
       const pinned = new Set(rowState.pinnedSessionIds);
       const expandedGroups = new Set(view.expandedGroups);
-      const currentGroup = owningSessionGroup(list, workspaces, mainSessionId(list));
+      const currentGroup = owningSessionGroup(list, workspaces, mainSessionId(list), childSessions);
       const subagentChildren = /* @__PURE__ */ new Map();
-      if (rowState.archivedFilter !== `only`) for (const summary of Object.values(list.byId)) {
+      if (childSessions && rowState.archivedFilter !== `only`) for (const summary of Object.values(list.byId)) {
         if (summary.origin !== `subagent` || summary.parentId === void 0 || archived.has(summary.id)) continue;
         const siblings = subagentChildren.get(summary.parentId);
         if (siblings === void 0) subagentChildren.set(summary.parentId, [summary]);
@@ -4008,7 +4021,7 @@
         const members = new Set(g2.sessions.map((row) => row.id));
         const taskChildren = /* @__PURE__ */ new Map();
         const nested = /* @__PURE__ */ new Set();
-        for (const summary of g2.sessions) {
+        if (childSessions) for (const summary of g2.sessions) {
           const parent = summary.parentId;
           if (!isTaskChild(summary.id) || parent === void 0 || parent === summary.id || archived.has(summary.id) || archived.has(parent) || pinned.has(summary.id)) continue;
           if (!members.has(parent)) {
@@ -5004,6 +5017,7 @@
       return (0, react_jsx_runtime.jsxs)(`div`, { className: WorkspaceBrowser_module_css_default.emptyState, "data-row-key": `empty`, children: [archivedOnly ? (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.IconArchiveOutlineRegular, { size: 24 }) : (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.IconQueueOutlineRegular, { size: 24 }), (0, react_jsx_runtime.jsx)(`div`, { children: archivedOnly ? t2(`empty.noneArchived`) : t2(`empty.none`) }), archivedOnly && (0, react_jsx_runtime.jsx)(`button`, { type: `button`, className: WorkspaceBrowser_module_css_default.emptyAction, onClick: onLeaveArchivedOnly, children: t2(`empty.viewOthers`) })] });
     }
     function SessionTree({ list, useSessionStatus, startSession, open, workspaces, ungroupedSessionIds, rowState, onLeaveArchivedOnly, workspaceReady, animationResetKey, usePanelInfo, useSessionAccess, useWorkspaceAccess, onSessionRenameRequest, renderSlot, renderFactorySlot, useContextMenuTarget, useContextMenu, insertWorkspaceBefore, nestWorkspaces, groupExpansion, setGroupExpanded, setSessionOrder, home, t: t2, revealSessionId, onSessionRevealed, shortcuts }) {
+      const childSessions = useChildSessions();
       const panelActive = usePanelInfo((info) => info.activePanelId !== null);
       const statuses = useSessionStatus((s2) => s2);
       const current = panelActive ? void 0 : Object.values(list.byId).find((session) => (session.retainedBy.mainView ?? 0) > 0)?.id;
@@ -5021,7 +5035,7 @@
         setBranches((previous) => new Map(previous).set(row.id, { open: open2, current }));
         setBranchMotionKey((key) => key + 1);
       };
-      const revealGroup = revealSessionId === void 0 || !workspaceReady ? void 0 : owningSessionGroup(list, workspaces, revealSessionId);
+      const revealGroup = revealSessionId === void 0 || !workspaceReady ? void 0 : owningSessionGroup(list, workspaces, revealSessionId, childSessions);
       const [storedWatermarks, setStoredWatermarks] = (0, react.useState)({});
       const [watermarkMotionKey, setWatermarkMotionKey] = (0, react.useState)(0);
       const [drag, setDrag] = (0, react.useState)(null);
@@ -5030,7 +5044,7 @@
       const workspaceDropCommitted = (0, react.useRef)(false);
       const nativeDragActive = drag !== null || workspaceDrag !== null;
       useNativeDragAcceptance(nativeDragActive);
-      const currentGroup = current === void 0 || !workspaceReady ? void 0 : owningSessionGroup(list, workspaces, current);
+      const currentGroup = current === void 0 || !workspaceReady ? void 0 : owningSessionGroup(list, workspaces, current, childSessions);
       (0, react.useEffect)(() => {
         if (current === void 0 || currentGroup === void 0 || Object.hasOwn(groupExpansion, currentGroup)) return;
         setGroupExpanded(currentGroup, true);
@@ -5053,7 +5067,7 @@
         const ancestorKeys = new Set(parents.values());
         return [...workspaces.map((workspace) => workspace.workspaceId), ``].filter((key) => groupExpansion[key] ?? ancestorKeys.has(key));
       }, [groupExpansion, parents, workspaces]);
-      const groups = (0, react.useMemo)(() => deriveGroups(list, workspaces, rowState, statuses, { expandedGroups, ungroupedOrder: ungroupedSessionIds }), [list, workspaces, rowState, statuses, expandedGroups, ungroupedSessionIds]);
+      const groups = (0, react.useMemo)(() => deriveGroups(list, workspaces, rowState, statuses, { expandedGroups, ungroupedOrder: ungroupedSessionIds }, childSessions), [list, workspaces, rowState, statuses, expandedGroups, ungroupedSessionIds, childSessions]);
       (0, react.useEffect)(() => {
         for (let key = revealGroup; key !== void 0; key = parents.get(key)) if (groupExpansion[key] === false || key === revealGroup && groupExpansion[key] !== true) setGroupExpanded(key, true);
       }, [groupExpansion, parents, revealGroup, setGroupExpanded]);
@@ -5868,8 +5882,30 @@
   };
   window.__ModuleLoader__.load({ id: "@k99k5/dsh-suggest-card", factory(require2) {
     const React = require2("react"), h2 = React.createElement;
-    const workspace = createWorkspaceClient(require2);
+    let form;
+    const listeners = /* @__PURE__ */ new Set();
+    const notify = () => {
+      for (const listener of listeners) listener();
+    };
+    const subscribe = (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    };
+    const readChildSessions = () => childSessionsEnabled(form?.getSnapshot());
+    const workspace = createWorkspaceClient(require2, () => React.useSyncExternalStore(subscribe, readChildSessions));
     return { inject: workspace.inject, apply(ctx) {
+      ctx.inject(["configForms"], (child) => {
+        child.effect(() => {
+          form = child.configForms.get(ns);
+          const stop = form.subscribe(notify);
+          notify();
+          return () => {
+            stop();
+            form = void 0;
+            notify();
+          };
+        });
+      });
       workspace.apply(ctx);
       ctx.inject(["slots", "locale", "sessions", "uiWorkspace", "configForms"], installCards);
     } };
@@ -5877,8 +5913,8 @@
       const uiLocale = `${ns}.ui`;
       ctx.effect(() => ctx.locale.register(uiLocale, { zh: { ...dict.zh, ...settingsCopy.zh }, en: { ...dict.en, ...settingsCopy.en } }));
       ctx.effect(() => ctx.locale.register(`${uiLocale}.receipts`, {
-        zh: { legacy: "\u65E7\u7248\u53EF\u80FD\u5DF2\u53D1\u9001\u8FD9\u9879\u4EFB\u52A1\uFF0C\u8BF7\u5728\u539F\u6765\u521B\u5EFA\u7684\u4F1A\u8BDD\u4E2D\u786E\u8BA4\u3002" },
-        en: { legacy: "An earlier version may have already sent this task. Check the session it created." }
+        zh: { legacy: "\u65E7\u7248\u53EF\u80FD\u5DF2\u53D1\u9001\u8FD9\u9879\u4EFB\u52A1\uFF0C\u8BF7\u5728\u539F\u6765\u521B\u5EFA\u7684\u4F1A\u8BDD\u4E2D\u786E\u8BA4\u3002", childUnconfirmed: "\u672A\u786E\u8BA4\u4EFB\u52A1\u662F\u5426\u5DF2\u53D1\u9001\uFF0C\u8BF7\u5230\u5DF2\u521B\u5EFA\u7684\u5B50\u4F1A\u8BDD\u4E2D\u6838\u5BF9\u3002" },
+        en: { legacy: "An earlier version may have already sent this task. Check the session it created.", childUnconfirmed: "Delivery not confirmed. Check the child session for this task." }
       }));
       const t2 = ctx.locale.bind(uiLocale);
       const tReceipt = ctx.locale.bind(`${uiLocale}.receipts`);
@@ -5908,7 +5944,7 @@
           return {};
         }
       }
-      function Card({ card, origin, identity, allowHere, allowNew }) {
+      function Card({ card, origin, identity, allowHere, allowNew, childSessions }) {
         const [receipt, setReceipt] = React.useState(() => load(identity));
         const [busy, setBusy] = React.useState(false), [error, setError] = React.useState("");
         const remember = (state) => {
@@ -5917,7 +5953,7 @@
         };
         async function send(where, text2, action) {
           const prior = load(identity);
-          if (locks.has(identity) || prior.done || prior.dismissed || prior.legacyUnconfirmed || (where === "new" ? !allowNew : !allowHere) || prior.possiblySent && prior.action !== action) return;
+          if (locks.has(identity) || prior.done || prior.dismissed || prior.legacyUnconfirmed || (where === "new" ? !allowNew || !readChildSessions() : !allowHere) || prior.possiblySent && prior.action !== action) return;
           locks.add(identity);
           setBusy(true);
           setError("");
@@ -5965,10 +6001,10 @@ ${card.description}`;
           );
         }
         const denied = !allowHere && (card.kind === "question" || !allowNew);
-        const failure = error ? t2("failed") + error : receipt.legacyUnconfirmed ? tReceipt("legacy") : "";
+        const failure = receipt.legacyUnconfirmed ? tReceipt("legacy") : !busy && childRetryDisabled(receipt, childSessions) ? tReceipt("childUnconfirmed") : error ? t2("failed") + error : "";
         return h2("div", { className: "dsc-wrap" }, h2("style", null, css), content, h2("div", { role: "status", className: "dsc-note" + (failure ? " dsc-error" : "") }, failure || (busy ? t2("busy") : denied ? t2("unavailable") : null)));
       }
-      function Reviewed({ lookup, local, ...props }) {
+      function Reviewed({ lookup, local, childSessions, ...props }) {
         const [result, setResult] = React.useState(null);
         React.useEffect(() => {
           const c2 = new AbortController();
@@ -5983,9 +6019,10 @@ ${card.description}`;
           return () => c2.abort();
         }, [lookup]);
         if (!result) return null;
-        const card = reviewedCard(local, result.card);
-        if (!card && result.error) return h2("small", { role: "status" }, t2("reviewError"));
-        return card ? h2(Card, { ...props, card }) : null;
+        const candidate = reviewedCard(local, result.card);
+        if (!candidate && result.error) return h2("small", { role: "status" }, t2("reviewError"));
+        const card = cardForChildSessions(candidate, childSessions);
+        return card ? h2(Card, { ...props, card, childSessions }) : null;
       }
       function Tail(p2) {
         const settings = useSettings();
@@ -5994,10 +6031,13 @@ ${card.description}`;
         const allowCreate = p2.useRemoteAccess("session/create");
         const cwd = p2.useSessions((v2) => v2.byId[p2.sessionId]?.cwd);
         if (!view || !visibleCard(settings)) return null;
+        const childSessions = childSessionsEnabled(settings);
         const lookup = `${p2.sessionId}:${view.seq}`, route = reviewRouteForCard(view.card, settings.value.reviewModel);
         const identity = `${ns}:${lookup}:${route || "local"}`;
-        const props = { key: identity, identity, allowHere, allowNew: allowHere && allowCreate && !!cwd, origin: { id: p2.sessionId } };
-        return route ? h2(Reviewed, { ...props, lookup, local: view.card }) : view.card ? h2(Card, { ...props, card: view.card }) : null;
+        const props = { key: identity, identity, allowHere, allowNew: childSessions && allowHere && allowCreate && !!cwd, childSessions, origin: { id: p2.sessionId } };
+        if (route) return h2(Reviewed, { ...props, lookup, local: view.card });
+        const card = cardForChildSessions(view.card, childSessions);
+        return card ? h2(Card, { ...props, card }) : null;
       }
       ctx.slots.inject("conversation.chat.turnTail", () => ctx.slots.register({ name: "conversation.chat.turnTail", id: ns, order: -5 }, Tail));
     }

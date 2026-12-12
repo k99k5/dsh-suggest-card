@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {closingDecision, taskCard, initial, fold, toolName} from '../logic.js';
 import {apply} from '../index.js';
-import {createChildSession, currentReceipt, deliver, reviewedCard, reviewRouteForCard, taskActions, viewForTail} from '../actions.js';
+import {cardForChildSessions, childRetryDisabled, createChildSession, currentReceipt, deliver, reviewedCard, reviewRouteForCard, taskActions, viewForTail} from '../actions.js';
 
 const task={kind:'next_task',title:'核对列名',description:'检查导出表格的列名和说明。'};
 for(const [q,labels] of [
@@ -40,7 +40,7 @@ test('只接受可见正文，不允许隐藏指令或自定义操作',()=>{
 });
 test('宿主声明的 schema 能保存并恢复实际卡片',async()=>{
   let projection,tool;
-  await apply({effect(){},on(){},connection:{fetch:{register(){}}},inject(){},sessionProjections:{register:async d=>{projection=d;}},tools:{register:d=>{tool=d;}},systemPrompt:{section(){}}},{enabled:{get:()=>true},reviewModel:{get:()=>''}});
+  await apply({effect(){},on(){},connection:{fetch:{register(){}}},inject(){},sessionProjections:{register:async d=>{projection=d;}},tools:{register:d=>{tool=d;}},systemPrompt:{section(){}}},{enabled:{get:()=>true},childSessions:{get:()=>true},reviewModel:{get:()=>''}});
   assert.equal(await tool.execute(task),true); await assert.rejects(tool.execute({...task,kind:'other'}));
   let state=projection.init();for(const event of [start,call,result,end]) state=projection.stateSchema.parse(projection.apply(state,event));
   assert.deepEqual(projection.wire.viewSchema.parse(projection.wire.view(state)).card,task);
@@ -49,12 +49,13 @@ test('宿主声明的 schema 能保存并恢复实际卡片',async()=>{
   assert.ok(projection.wire.viewSchema.safeParse({seq:6,card:{kind:'question',labels:card.labels}}).success);
 });
 test('选择检查模型时仍允许助手提议，总开关关闭后拒绝提议',async()=>{
-  let enabled=true,tool,when,prompt;
+  let enabled=true,childSessions=true,tool,when,prompt;
   await apply({effect(){},on(){},inject(){},connection:{fetch:{register(){}}},sessionProjections:{register(){}},
     tools:{register(d,options){tool=d;when=options.when;}},systemPrompt:{section(d){prompt=d.text;}}},
-    {enabled:{get:()=>enabled},reviewModel:{get:()=>'["p","m"]'}});
+    {enabled:{get:()=>enabled},childSessions:{get:()=>childSessions},reviewModel:{get:()=>'["p","m"]'}});
   assert.ok(when());assert.match(prompt(),/offer_task_card/);
   for(const kind of ['next_task','session_choice']) assert.equal(await tool.execute({...task,kind}),true);
+  childSessions=false;assert.match(prompt(),/Do not use session_choice/);assert.equal(await tool.execute(task),true);
   enabled=false;assert.ok(!when());assert.equal(prompt(),'');await assert.rejects(tool.execute(task));
 });
 test('普通问题与明确任务不被检查模型覆盖，两种配置遵循同样的优先级',()=>{
@@ -122,6 +123,28 @@ test('普通建议提供次要的新会话操作，两个按钮各自只向所�
   await deliver(fresh.ctx,attempt,newSession,text,origin,()=>{},fresh.create);
   assert.deepEqual(fresh.calls,[['create','parent',attempt.candidate],['using','child'],['prompt',[{type:'text',text}],'queue',undefined,'offer'],['open','child']]);
   assert.deepEqual(taskActions('session_choice',false),['here','new']);
+});
+test('关闭子会话时，历史和模型给出的会话选择仍可在当前会话执行',()=>{
+  const placement={...task,kind:'session_choice'};
+  const where=closingDecision('在这里继续，还是在新会话中开始？');
+  const card=cardForChildSessions(reviewedCard(where,placement),false);
+  assert.deepEqual(card,task);
+  assert.deepEqual(taskActions(card.kind,false),['here']);
+  assert.equal(cardForChildSessions(placement,true),placement);
+  assert.equal(cardForChildSessions(where,true),where);
+  assert.equal(cardForChildSessions(where,false),null);
+  const checkFailed=reviewedCard(where,undefined);
+  assert.equal(checkFailed,where);
+  assert.equal(cardForChildSessions(checkFailed,false),null);
+  const question=closingDecision('需要我继续吗？');
+  assert.equal(cardForChildSessions(question,false),question);
+});
+test('关闭开关时只有发送未确认的子会话需提示到该会话核对',()=>{
+  const receipt={action:'new',possiblySent:true};
+  assert.equal(childRetryDisabled(receipt,false),true);
+  assert.equal(childRetryDisabled(receipt,true),false);
+  assert.equal(childRetryDisabled({...receipt,possiblySent:false},false),false);
+  assert.equal(childRetryDisabled({...receipt,action:'here'},false),false);
 });
 test('正文序号和结束序号不同，仍匹配到正确回合',()=>{
   const view=run(start,answer,end).visible;
