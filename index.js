@@ -14,7 +14,7 @@ export async function apply(ctx, config) {
   const enabled = () => config.enabled.get();
   const childSessions = () => config.childSessions.get();
   installReviews(ctx,config);
-  ctx.inject(['sessions','sessionPersistence','workspaceRegistry'], child => {installChildSessionRoute(child,()=>enabled()&&childSessions());});
+  ctx.inject(['agents','subagents','typert','sessionPersistence','sessionQuery','workspaceRegistry'], child => {installChildSessionRoute(child,()=>enabled()&&childSessions());});
   ctx.inject(['settings'], child => {child.effect(()=>child.settings.configure({auto:false}, ctx.fiber));});
   await ctx.sessionProjections.register({key:projectionKey,stateVersion:2,
     stateSchema:z.object({turn:z.number().nullable(),pending:z.object({id:z.string(),card:task}).nullable(),task:task.nullable(),question:question.nullable(),visible}),

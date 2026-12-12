@@ -15,12 +15,12 @@
   }
 
   // child-session.js
-  var childSessionPath = "api/dsh-suggest-card.child-session";
+  var childSessionPath = "api/dsh-suggest-card.spawn";
   function newChildSessionId() {
-    return "suggest-child-" + crypto.randomUUID();
+    return "suggest-agent-" + crypto.randomUUID();
   }
   function isChildSessionId(id) {
-    return typeof id === "string" && /^suggest-child-[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/.test(id);
+    return typeof id === "string" && /^suggest-agent-[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/.test(id);
   }
 
   // actions.js
@@ -50,33 +50,53 @@
   function childRetryDisabled(receipt, childSessions) {
     return !childSessions && receipt.action === "new" && receipt.possiblySent === true;
   }
-  async function createChildSession(sessions, parentId, sessionId, request = fetch) {
-    const response = await request(childSessionPath, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ parentId, sessionId }) });
+  async function createChildSession(sessions, parentId, sessionId, text, request = fetch) {
+    const response = await request(childSessionPath, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ parentId, sessionId, text }) });
     const receipt = await response.json().catch(() => null);
     if (!response.ok || receipt?.sessionId !== sessionId) {
       const messages = {
         "parent-unavailable": "Parent session unavailable",
         "session-archived": "The parent or child session is archived",
         "child-conflict": "The child session could not be matched",
-        "workspace-attach-failed": "The child could not be added to its workspace"
+        "capacity": "Subagent limit reached",
+        "not-submitted": "Task was not submitted. Retry or choose another session."
       };
-      throw Error(Object.hasOwn(messages, receipt?.error) ? messages[receipt.error] : "Child session unavailable");
+      const error = Error(Object.hasOwn(messages, receipt?.error) ? messages[receipt.error] : "Child session unavailable");
+      error.rejected = [400, 403, 404, 415, 429].includes(response.status);
+      error.notSubmitted = response.status === 409 && receipt?.error === "not-submitted";
+      throw error;
     }
-    const known = () => sessions.list.getSnapshot().byId[sessionId]?.parentId === parentId;
+    const known = () => {
+      const child = sessions.list.getSnapshot().byId[sessionId];
+      return child?.origin === "subagent" && child.parentId === parentId;
+    };
     if (!known()) await sessions.refresh();
     if (!known()) await sessions.refresh();
     if (!known()) throw Error("Child session not yet available");
     return sessionId;
   }
   async function deliver(ctx, attempt, placement, text, origin, remember, createChild = createChildSession) {
-    if (!attempt.target) {
-      if (placement === "new") {
-        if (!isChildSessionId(attempt.candidate)) attempt.candidate = newChildSessionId();
-        remember();
-        attempt.target = await createChild(ctx.sessions, origin.id, attempt.candidate);
-      } else attempt.target = origin.id;
+    if (placement === "new") {
+      if (!isChildSessionId(attempt.candidate)) attempt.candidate = newChildSessionId();
+      const uncertain = attempt.possiblySent;
+      attempt.possiblySent = true;
       remember();
+      try {
+        attempt.target = await createChild(ctx.sessions, origin.id, attempt.candidate, text);
+      } catch (error) {
+        if (error.notSubmitted) {
+          delete attempt.candidate;
+          attempt.possiblySent = false;
+        } else if (error.rejected && !uncertain) attempt.possiblySent = false;
+        remember();
+        throw error;
+      }
+      attempt.done = true;
+      remember();
+      ctx.uiWorkspace.openSession(attempt.target);
+      return;
     }
+    attempt.target = origin.id;
     const result = await ctx.sessions.using(attempt.target, { source: "controllerOperation" }, ({ binding }) => {
       const snap = binding.session.getSnapshot();
       if (snap.openState !== "open") throw Error(snap.openError?.message || "Session unavailable");
@@ -87,7 +107,6 @@
     if (!result.ok || !result.value?.accepted) throw Error(result.error?.message || "No acceptance receipt");
     attempt.done = true;
     remember();
-    if (placement === "new") ctx.uiWorkspace.openSession(attempt.target);
   }
 
   // autosave.js

@@ -11,7 +11,7 @@ assert.ok(start>=0 && end>start,'未找到工作区列表派生代码');
 const {deriveGroups}=await import(`data:text/javascript,${encodeURIComponent(source.slice(start,end)+';export {deriveGroups};')}`);
 
 test('关闭分组后，卡片创建的子会话回到工作区根行，普通 fork 始终独立',()=>{
-  const parent='parent', child=newChildSessionId(), worker='worker', fork='fork';
+  const parent='parent', child='suggest-child-'+crypto.randomUUID(), worker=newChildSessionId(), fork='fork';
   const summary=(id,extra={})=>({id,title:id,displayTitle:id,blank:false,updatedAt:1,retainedBy:{},...extra});
   const list={ids:[parent,child,worker,fork],byId:{
     [parent]:summary(parent), [child]:summary(child,{parentId:parent}),

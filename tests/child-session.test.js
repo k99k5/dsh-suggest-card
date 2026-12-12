@@ -1,70 +1,71 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {apply} from '../index.js';
-import {newChildSessionId} from '../child-session.js';
+import {newChildSessionId,childSessionPath} from '../child-session.js';
 
+const text='检查结果\n\n只返回 PONG';
 async function fixture() {
-  const cwd = 'C:\\work';
-  const headers = new Map([['parent',{id:'parent',cwd}],['other',{id:'other',cwd}]]);
-  const writes = [], attached = ['parent','other'];
-  let route, failAttach = false, owner = true, enabled = true, childSessions = true;
-  const workspace = {path:cwd,sessionIds:attached,async attachSession(id) {
-    if (failAttach) throw Error('failed');
-    if (!attached.includes(id)) attached.push(id);
-  }};
+  const calls=[], catalog=[], headers=new Map(), parent={id:'parent'},events=[];
+  const result=Promise.withResolvers();
+  let route, owner=true, enabled=true, children=true, live=true;
+  const archivedSessionIds=[];
   await apply({
-    connection:{admit:()=>({peer:{principal:{kind:owner?'owner':'guest'}}}),fetch:{register(spec){if(spec.methods.includes('POST'))route=spec;}}},
-    effect(){},on(){},inject(names,install){if(names.includes('sessions'))install(this);},
+    connection:{admit:()=>({peer:{principal:{kind:owner?'owner':'guest'}}}),fetch:{register(spec){if(spec.path==='/'+childSessionPath)route=spec;}}},
+    effect(){},on(){},inject(names,install){if(names.includes('subagents'))install(this);},
     sessionProjections:{register(){}},tools:{register(){}},systemPrompt:{section(){}},
-    sessions:{get:()=>undefined,prepare:(id,{meta})=>({header:{id,isSeeded:false,...meta}})},
-    get:()=>({resolve:async()=>({id:'standard'})}),
-    workspaceRegistry:{archivedSessionIds:[],list:()=>[workspace]},
-    sessionPersistence:{stat:async id=>headers.has(id)?{header:headers.get(id)}:undefined,async create(header){
-      writes.push(header);
-      return {async flush(){headers.set(header.id,header);},async close(){}};
+    agents:{get:id=>live && id===parent.id?parent:undefined},
+    typert:{lookups:{get:key=>({resolve:async id=>{assert.equal(key,'agent');if(id===parent.id){live=true;return parent;}}})}},
+    workspaceRegistry:{archivedSessionIds},sessionPersistence:{stat:async id=>headers.get(id)},
+    sessionQuery:{readSession:async()=>({events}),observeSession:async()=>({projections:{values:{subagentCatalog:catalog}},[Symbol.dispose](){}})},
+    subagents:{resolveMaxDepth:()=>2,async startActivation(spec){
+      calls.push(spec);
+      headers.set(spec.childId,{header:{origin:'subagent',parentSession:spec.parent.id}});
+      catalog.push({id:spec.childId,label:spec.label,mode:'continuable'});
+      return {childId:spec.childId,messageId:'accepted',result:result.promise};
     }},logger:{warn(){}},
-  },{enabled:{get:()=>enabled},childSessions:{get:()=>childSessions},reviewModel:{get:()=>''}});
-  const post = (parentId,sessionId) => route.fetch(new Request('http://localhost'+route.path,{
-    method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({parentId,sessionId,cwd:'untrusted'}),
+  },{enabled:{get:()=>enabled},childSessions:{get:()=>children},reviewModel:{get:()=>''}});
+  const post=(sessionId,body={})=>route.fetch(new Request('http://localhost/'+childSessionPath,{
+    method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({parentId:parent.id,sessionId,text,...body}),
   }));
-  return {post,writes,headers,attached,fail:value=>{failAttach=value;},owner:value=>{owner=value;},
-    enableCards:value=>{enabled=value;},enableChildren:value=>{childSessions=value;}};
+  return {post,calls,parent,result,headers,catalog,events,archivedSessionIds,owner:v=>owner=v,enabled:v=>enabled=v,children:v=>children=v,cold:()=>live=false};
 }
 
-test('同一个操作只创建一个普通子会话，目录和预设由宿主决定',async()=>{
-  const f=await fixture(), id=newChildSessionId();
-  const receipts=await Promise.all([f.post('parent',id),f.post('parent',id)]);
-  for (const receipt of receipts) assert.deepEqual(await receipt.json(),{sessionId:id});
-  assert.deepEqual(f.writes,[{id,isSeeded:false,cwd:'C:\\work',parentSession:'parent',agentPreset:'standard'}]);
-  assert.ok(f.attached.includes(id));
-  assert.equal((await f.post('other',id)).status,409);
+test('原生后台派发不等执行结束，使用真实父代理和 parent 回传，只投一次',async()=>{
+  const f=await fixture(),id=newChildSessionId();
+  f.cold();
+  const replies=await Promise.all([f.post(id,{cwd:'ignored',delivery:'caller'}),f.post(id)]);
+  for(const reply of replies) assert.deepEqual(await reply.json(),{sessionId:id});
+  assert.equal((await f.post(id)).status,200);
+  assert.equal(f.calls.length,1);
+  const [spec]=f.calls;
+  assert.equal(spec.parent,f.parent);assert.equal(spec.childId,id);
+  assert.equal(spec.provider,'spawn');assert.equal(spec.delivery,'parent');
+  assert.equal(spec.maxDepth,2);
+  assert.deepEqual(spec.prompt,[{type:'text',text}]);assert.equal(spec.cwd,undefined);
+  assert.ok(spec.signal instanceof AbortSignal);
+  f.result.resolve({output:'PONG',stopReason:'completed'});
 });
 
-test('加入工作区失败后复用已持久化的子会话重试，非所有者不创建会话',async()=>{
-  const f=await fixture(), id=newChildSessionId();
-  f.owner(false);
-  assert.equal((await f.post('parent',id)).status,403);
-  assert.equal(f.writes.length,0);
-  f.owner(true); f.fail(true);
-  assert.equal((await f.post('parent',id)).status,503);
-  assert.ok(f.headers.has(id)); assert.ok(!f.attached.includes(id));
-  f.fail(false);
-  assert.deepEqual(await (await f.post('parent',id)).json(),{sessionId:id});
-  assert.equal(f.writes.length,1);
-  assert.ok(f.attached.includes(id));
+test('只有同一父会话已登记的原生子代理可以确认重试',async()=>{
+  const f=await fixture(),id=newChildSessionId();
+  f.headers.set(id,{header:{parentSession:'parent'}});
+  assert.equal((await f.post(id)).status,409);
+  f.headers.set(id,{header:{parentSession:'parent',origin:'subagent'}});
+  assert.deepEqual(await (await f.post(id)).json(),{error:'not-submitted'});
+  f.events.push({type:'agent/inbox/spliced'});
+  assert.deepEqual(await (await f.post(id)).json(),{error:'child-conflict'});
+  f.headers.set(id,{header:{parentSession:'other',origin:'subagent'}});
+  assert.equal((await f.post(id)).status,409);
+  assert.equal(f.calls.length,0);
 });
 
-test('任一开关关闭时宿主拒绝创建，恢复后无需重新注册路由',async()=>{
-  const f=await fixture(), id=newChildSessionId();
-  f.enableChildren(false);
-  assert.equal((await f.post('parent',id)).status,403);
-  f.enableChildren(true);
-  f.enableCards(false);
-  assert.equal((await f.post('parent',id)).status,403);
-  assert.equal(f.writes.length,0);
-  f.enableCards(true);
-  assert.equal((await f.post('parent',id)).status,200);
-  f.enableChildren(false);
-  assert.equal((await f.post('parent',id)).status,403);
-  assert.equal(f.writes.length,1);
+test('非所有者、禁用、归档、空任务和无效父会话不派发',async()=>{
+  const f=await fixture(),id=newChildSessionId();
+  for(const toggle of [f.owner,f.enabled,f.children]){
+    toggle(false);assert.equal((await f.post(id)).status,403);toggle(true);
+  }
+  for(const invalid of ['',null,'x'.repeat(5000)])assert.equal((await f.post(id,{text:invalid})).status,400);
+  assert.equal((await f.post(id,{parentId:'missing'})).status,404);
+  f.archivedSessionIds.push('parent');assert.equal((await f.post(id)).status,409);
+  assert.equal(f.calls.length,0);
 });
