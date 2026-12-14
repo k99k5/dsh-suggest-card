@@ -58,6 +58,23 @@ test('选择检查模型时仍允许助手提议，总开关关闭后拒绝提�
   childSessions=false;assert.match(prompt(),/Do not use session_choice/);assert.equal(await tool.execute(task),true);
   enabled=false;assert.ok(!when());assert.equal(prompt(),'');await assert.rejects(tool.execute(task));
 });
+test('新版工具注册表在总开关切换后同步更新列表和单项查询',async()=>{
+  let enabled=false,registry;
+  await apply({effect(){},on(){},inject(){},connection:{fetch:{register(){}}},sessionProjections:{register(){}},
+    tools:{include(source){registry=source;}},systemPrompt:{section(){}}},
+    {enabled:{get:()=>enabled},childSessions:{get:()=>true},reviewModel:{get:()=>''}});
+  assert.deepEqual(registry.getAll(),[]);
+  enabled=true;
+  const tool=registry.get(toolName);
+  assert.equal(tool.name,toolName);
+  assert.deepEqual(registry.getAll(),[tool]);
+  assert.equal(registry.get('other'),undefined);
+  assert.equal(await tool.execute(task),true);
+  enabled=false;
+  assert.deepEqual(registry.getAll(),[]);
+  assert.equal(registry.get(toolName),undefined);
+  await assert.rejects(tool.execute(task),/disabled/);
+});
 test('普通问题与明确任务不被检查模型覆盖，两种配置遵循同样的优先级',()=>{
   const route='["p","m"]';
   for(const kind of ['next_task','session_choice']){

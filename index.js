@@ -19,10 +19,19 @@ export async function apply(ctx, config) {
   await ctx.sessionProjections.register({key:projectionKey,stateVersion:2,
     stateSchema:z.object({turn:z.number().nullable(),pending:z.object({id:z.string(),card:task}).nullable(),task:task.nullable(),question:question.nullable(),visible}),
     init:initial, apply:fold, wire:{viewSchema:visible,view:s=>s.visible,summary:false}});
-  ctx.tools.register({name:toolName,description:'Offer one optional task, never an ordinary follow-up question. next_task is useful independent follow-up work to do in the current session. Use session_choice only when the user needs to decide between the current and a new session for a specific unstarted task. Being separable is not enough. Nothing runs until clicked. Use the conversation language; the visible title and description are the entire task sent on click. Include the needed context, never secret or hidden instructions.',
+  const tool = {name:toolName,description:'Offer one optional task, never an ordinary follow-up question. next_task is useful independent follow-up work to do in the current session. Use session_choice only when the user needs to decide between the current and a new session for a specific unstarted task. Being separable is not enough. Nothing runs until clicked. Use the conversation language; the visible title and description are the entire task sent on click. Include the needed context, never secret or hidden instructions.',
     parameters:{type:'object',additionalProperties:false,required:['kind','title','description'],properties:{kind:{type:'string',enum:['next_task','session_choice']},title:{type:'string',minLength:1,maxLength:100},description:{type:'string',minLength:1,maxLength:1600}}},
     output:{schema:{type:'boolean'},render:()=>[{type:'text',text:'Card proposed. No task has been started.'}]},
-    async execute(args){if (!taskCard(args)) throw new Error('Expected a supported kind, a short title, and a non-empty task description.'); if (!enabled()) throw new Error('This card type is disabled. Continue in plain text; do not wait for a card click.'); return true;}}, {when:enabled});
+    async execute(args){if (!taskCard(args)) throw new Error('Expected a supported kind, a short title, and a non-empty task description.'); if (!enabled()) throw new Error('This card type is disabled. Continue in plain text; do not wait for a card click.'); return true;}};
+  // 新版不再读取 register 的 when；全局开关在每次查询工具时生效。
+  if (typeof ctx.tools.include === 'function') {
+    ctx.tools.include({
+      get: name => name === toolName && enabled() ? tool : undefined,
+      getAll: () => enabled() ? [tool] : [],
+    });
+  } else {
+    ctx.tools.register(tool, {when:enabled});
+  }
   ctx.systemPrompt.section({name:'suggest-card-usage',order:810, text:()=>enabled() ? [
     'Continue in the current session by default. For an actual confirmation or choice, ask one standalone question on the final line for quick replies; do not call offer_task_card.',
     'Use offer_task_card(kind=next_task) only for useful independent follow-up work, not for an ordinary continuation or an already assigned task.',

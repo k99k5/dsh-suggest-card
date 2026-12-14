@@ -1,5 +1,6 @@
 // 用 DSH Desktop 自带的 Node 运行。仅替代宿主存储、模型和 Agent 边界，保留实际派发、输出捕获和投递逻辑。
 import assert from 'node:assert/strict';
+import {EventEmitter} from 'node:events';
 import {createRequire} from 'node:module';
 import {join} from 'node:path';
 import {installChildSessionRoute} from '../child-session-host.js';
@@ -13,10 +14,11 @@ const {Service}=require('@deepseek-ai/cordis');
 async function check(status){
   const notices=[],catalog=[],inputs=[],live=new Map(),byId={};
   const finished=Promise.withResolvers();
+  const bus=new EventEmitter();
   const answer=crypto.randomUUID();
   let route;
   const ctx={
-    fiber:{uid:1,state:2},get(key){return this[key];},on(){},emit(){},plugin(){return {ctx:this};},
+    fiber:{uid:1,state:2},get(key){return this[key];},on:bus.on.bind(bus),emit:bus.emit.bind(bus),plugin(){return {ctx:this};},
     effect(fn){fn()?.next?.();},inject(keys,fn){if(keys.every(k=>this[k]))fn(this);},
     systemPrompt:{context(){},getContextOrder:()=>1},logger:console,workingDirectory:{ensure:()=>process.cwd(),set(){}},workspaceRegistry:{archivedSessionIds:[]},
     connection:{admit:()=>({peer:{principal:{kind:'owner'}}}),fetch:{register:r=>route=r}},
@@ -24,8 +26,8 @@ async function check(status){
     sessions:{get:id=>live.get(id)?.session,flush(){}},sessionPersistence:{stat:async()=>undefined},
     agents:{get:id=>live.get(id),async create({sessionId:id,meta,setup}){
       const events=[];
-      const session={header:{...meta,id,createdAt:Date.now()},get seq(){return events.length;},
-        append(type,data){events.push({type,data,seq:events.length});},snapshotEvents:start=>events.slice(start)};
+      const session={id,header:{...meta,id,createdAt:Date.now()},get seq(){return events.length;},
+        append(type,data){const event={type,data,seq:events.length};events.push(event);ctx.emit('session/event',this,event);},snapshotEvents:start=>events.slice(start)};
       const agent={id,ctx,session,runMaintenance:fn=>fn(),inbox:{nextStep:[],nextTurn:[]},status:'running',async whenIdle(){await finished.promise;this.status='idle';},
         followup(message){inputs.push(message);session.append('assistant/message',{message:{content:[{type:'text',text:answer}]},stream:[]});session.append('turn/end',{stopReason:'completed'});}};
       await setup(ctx,agent);
@@ -33,7 +35,7 @@ async function check(status){
       return {agent,dispose:async()=>live.delete(id)};
     }},
   };
-  const parent={id:'parent',ctx,status,options:{},session:{header:{id:'parent',cwd:process.cwd()},requestHeader(){},
+  const parent={id:'parent',ctx,status,options:{},model:{current:()=>({provider:'test',model:'test-model'})},session:{header:{id:'parent',cwd:process.cwd()},requestHeader(){},
     append(type,data){if(type==='subagent/catalog')catalog.push(data);}},
     followup:m=>notices.push(['queue',m]),steer:m=>notices.push(['steer',m])};
   live.set(parent.id,parent);

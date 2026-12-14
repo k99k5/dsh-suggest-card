@@ -8,8 +8,10 @@ if (!checkout) throw new Error('Pass the path to the built DeepSeek Harness sour
 const pkgDir = resolve(checkout, 'packages/client/ui-workspace');
 const pkg = JSON.parse(readFileSync(resolve(pkgDir, 'package.json'), 'utf8'));
 const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-if (pkg.name !== '@deepseek-ai/dsh-client-ui-workspace' || pkg.version !== manifest.engines.dsh) {
-  throw new Error(`Expected ${manifest.engines.dsh} ui-workspace, got ${pkg.name}@${pkg.version}`);
+// 补丁只对应这一份上游源码，不能用插件支持的宿主范围代替。
+const upstreamVersion = '0.2.2-rc.5';
+if (pkg.name !== '@deepseek-ai/dsh-client-ui-workspace' || pkg.version !== upstreamVersion) {
+  throw new Error(`Expected ${upstreamVersion} ui-workspace, got ${pkg.name}@${pkg.version}`);
 }
 
 // 保留上游工厂及其静态平台依赖，仅改模块入口。

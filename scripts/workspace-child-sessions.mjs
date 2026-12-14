@@ -19,5 +19,15 @@ export function withChildSessionPreference(body) {
     ['const nested=new Set;for(const summary of g.sessions)', 'const nested=new Set;if(childSessions)for(const summary of g.sessions)'],
     ['ungroupedOrder:ungroupedSessionIds}),[list,workspaces,rowState,statuses,expandedGroups,ungroupedSessionIds]', 'ungroupedOrder:ungroupedSessionIds},childSessions),[list,workspaces,rowState,statuses,expandedGroups,ungroupedSessionIds,childSessions]'],
   ]) body = replaceOne(body, before, after);
+  return withRowMenuSize(body);
+}
+
+// 两个受支持的宿主分别使用 React 18 / 19，新版菜单由工厂管理样式。
+export function withRowMenuSize(body) {
+  for (const [kind, name] of [['workspace','label'],['session','title']]) {
+    const label = `label:t(\`actions.${kind}.aria\`,{name:${name}})`;
+    body = replaceOne(body, `${label},className:Rows_module_css_default.iconButton}`,
+      `${label},...react.version.startsWith("18.")?{className:Rows_module_css_default.iconButton}:{size:"row"}}`);
+  }
   return body;
 }

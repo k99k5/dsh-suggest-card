@@ -19,7 +19,8 @@ export function installChildSessionRoute(ctx, enabled) {
       const snapshot = await ctx.sessionQuery.observeSession(parentId,{signal});
       try {
         const catalog = snapshot.projections?.values.subagentCatalog;
-        if (!catalog) return conflict();
+        // 新版投影停止更新时仍会返回旧值，不能据此认定任务未派发。
+        if (!catalog || snapshot.projections.meta?.subagentCatalog?.error) return conflict();
         const entry = catalog.find(item=>item.id===sessionId);
         if (entry) return entry.mode==='continuable' && entry.label===label ? json({sessionId}) : conflict();
       } finally { snapshot[Symbol.dispose](); }

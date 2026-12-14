@@ -4,7 +4,7 @@ import {apply} from '../index.js';
 import {newChildSessionId,childSessionPath} from '../child-session.js';
 
 const text='检查结果\n\n只返回 PONG';
-async function fixture() {
+async function fixture(meta) {
   const calls=[], catalog=[], headers=new Map(), parent={id:'parent'},events=[];
   const result=Promise.withResolvers();
   let route, owner=true, enabled=true, children=true, live=true;
@@ -16,7 +16,7 @@ async function fixture() {
     agents:{get:id=>live && id===parent.id?parent:undefined},
     typert:{lookups:{get:key=>({resolve:async id=>{assert.equal(key,'agent');if(id===parent.id){live=true;return parent;}}})}},
     workspaceRegistry:{archivedSessionIds},sessionPersistence:{stat:async id=>headers.get(id)},
-    sessionQuery:{readSession:async()=>({events}),observeSession:async()=>({projections:{values:{subagentCatalog:catalog}},[Symbol.dispose](){}})},
+    sessionQuery:{readSession:async()=>({events}),observeSession:async()=>({projections:{meta,values:{subagentCatalog:catalog}},[Symbol.dispose](){}})},
     subagents:{resolveMaxDepth:()=>2,async startActivation(spec){
       calls.push(spec);
       headers.set(spec.childId,{header:{origin:'subagent',parentSession:spec.parent.id}});
@@ -56,6 +56,13 @@ test('只有同一父会话已登记的原生子代理可以确认重试',async(
   assert.deepEqual(await (await f.post(id)).json(),{error:'child-conflict'});
   f.headers.set(id,{header:{parentSession:'other',origin:'subagent'}});
   assert.equal((await f.post(id)).status,409);
+  assert.equal(f.calls.length,0);
+});
+
+test('子代理目录投影停止时禁止换号重发',async()=>{
+  const f=await fixture({subagentCatalog:{error:true}}),id=newChildSessionId();
+  f.headers.set(id,{header:{parentSession:'parent',origin:'subagent'}});
+  assert.deepEqual(await (await f.post(id)).json(),{error:'child-conflict'});
   assert.equal(f.calls.length,0);
 });
 
