@@ -166,7 +166,37 @@
   function childSessionsEnabled(snapshot) {
     return snapshot?.status === "ready" && snapshot.value?.childSessions === true;
   }
-  function createSettings(React, form, t2) {
+  async function loadModels(catalog, signal, request = fetch) {
+    let reason = "NO-RPC";
+    try {
+      const result = await catalog?.();
+      if (result?.ok === false) reason = "RPC";
+      else if (result) {
+        const { groups, failures } = result.ok === true ? result.value : result;
+        if (groups.length || !failures?.length) return groups.flatMap((p2) => p2.models.map((m2) => ({
+          id: JSON.stringify([p2.id, m2.id]),
+          label: `${p2.name || p2.id} \xB7 ${m2.name || m2.id}`
+        })));
+        reason = "PROVIDERS";
+      }
+    } catch {
+      reason = "RPC";
+    }
+    signal?.throwIfAborted();
+    let detail = "NETWORK";
+    try {
+      const response = await request("api/dsh-suggest-card.models", { signal, cache: "no-store" });
+      if (response.ok) {
+        detail = "FORMAT";
+        const list = await response.json();
+        if (Array.isArray(list) && (list.length || reason !== "PROVIDERS")) return list;
+        if (Array.isArray(list)) detail = "EMPTY";
+      } else detail = `HTTP ${response.status}`;
+    } catch {
+    }
+    throw new Error(`${reason} / ${detail}`);
+  }
+  function createSettings(React, form, t2, catalog) {
     const h2 = React.createElement, subscribe = (fn2) => form.subscribe(fn2), read = () => form.getSnapshot();
     const editor = createAutosave(form);
     function useSettings() {
@@ -179,14 +209,10 @@
         const c2 = new AbortController();
         setCatalogError(false);
         setModels(null);
-        fetch("api/dsh-suggest-card.models", { signal: c2.signal, cache: "no-store" }).then((r2) => {
-          if (!r2.ok) throw Error();
-          return r2.json();
-        }).then((list) => {
-          if (!Array.isArray(list)) throw Error();
+        loadModels(catalog, c2.signal).then((list) => {
           if (!c2.signal.aborted) setModels(list);
-        }).catch(() => {
-          if (!c2.signal.aborted) setCatalogError(true);
+        }).catch((err) => {
+          if (!c2.signal.aborted) setCatalogError(err.message);
         });
         return () => c2.abort();
       }, [load]);
@@ -207,7 +233,7 @@
         h2("label", { className: "dsc-setting" }, h2("span", null, t2("childSessions")), h2("input", { type: "checkbox", role: "switch", checked: draft.childSessions ?? childSessionsEnabled(snap), disabled: locked, onChange: (e2) => void change("childSessions", e2.target.checked) })),
         h2("label", { className: "dsc-setting" }, t2("model"), h2("select", { value: route, disabled: locked, onChange: (e2) => void change("reviewModel", e2.target.value) }, h2("option", { value: "" }, t2("local")), route && !models?.some((m2) => m2.id === route) && h2("option", { value: route }, route), models?.map((m2) => h2("option", { key: m2.id, value: m2.id }, m2.label)))),
         h2("p", null, h2("small", null, t2("privacy"))),
-        (catalogError || models?.length === 0) && h2("p", null, t2(catalogError ? "catalogError" : "empty"), " ", h2("button", { type: "button", onClick: () => setLoad((n2) => n2 + 1) }, t2("retry")))
+        (catalogError || models?.length === 0) && h2("p", null, catalogError ? `${t2("catalogError")} (${catalogError})` : t2("empty"), " ", h2("button", { type: "button", onClick: () => setLoad((n2) => n2 + 1) }, t2("retry")))
       ), h2("p", { role: "status" }, notice ? t2(notice) : null));
     }
     return { Page, useSettings };
@@ -5937,7 +5963,16 @@
       }));
       const t2 = ctx.locale.bind(uiLocale);
       const tReceipt = ctx.locale.bind(`${uiLocale}.receipts`);
-      const { Page, useSettings } = createSettings(React, ctx.configForms.get(ns), t2);
+      let catalog;
+      ctx.inject(["remote", "remote.models"], (child) => {
+        child.effect(() => {
+          catalog = () => child.remote.models.catalog();
+          return () => {
+            catalog = void 0;
+          };
+        });
+      });
+      const { Page, useSettings } = createSettings(React, ctx.configForms.get(ns), t2, () => catalog?.());
       const TaskCopy = React.memo(function TaskCopy2({ title, description }) {
         return h2(
           "div",

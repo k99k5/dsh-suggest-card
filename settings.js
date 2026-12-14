@@ -9,7 +9,35 @@ export function visibleCard(snapshot) {
 export function childSessionsEnabled(snapshot) {
   return snapshot?.status==='ready' && snapshot.value?.childSessions===true;
 }
-export function createSettings(React,form,t) {
+export async function loadModels(catalog,signal,request=fetch){
+  let reason='NO-RPC';
+  try{
+    const result=await catalog?.();
+    if(result?.ok===false)reason='RPC';
+    else if(result){
+      const {groups,failures}=result.ok===true?result.value:result;
+      if(groups.length || !failures?.length)return groups.flatMap(p=>p.models.map(m=>({
+        id:JSON.stringify([p.id,m.id]),label:`${p.name||p.id} · ${m.name||m.id}`
+      })));
+      reason='PROVIDERS';
+    }
+  }catch{reason='RPC';}
+  signal?.throwIfAborted();
+  // 插件接口只枚举模型，不需要宿主额外解析每个模型的推理配置。
+  let detail='NETWORK';
+  try{
+    const response=await request('api/dsh-suggest-card.models',{signal,cache:'no-store'});
+    if(response.ok){
+      detail='FORMAT';
+      const list=await response.json();
+      if(Array.isArray(list) && (list.length || reason!=='PROVIDERS'))return list;
+      if(Array.isArray(list))detail='EMPTY';
+    }else detail=`HTTP ${response.status}`;
+  }catch{/* 不向页面传递原始异常或响应内容。 */}
+  throw new Error(`${reason} / ${detail}`);
+}
+
+export function createSettings(React,form,t,catalog) {
   const h=React.createElement, subscribe=fn=>form.subscribe(fn), read=()=>form.getSnapshot();
   const editor=createAutosave(form);
   function useSettings(){return React.useSyncExternalStore(subscribe,read);}
@@ -17,7 +45,7 @@ export function createSettings(React,form,t) {
     const snap=useSettings(), {draft,saving,error}=React.useSyncExternalStore(editor.subscribe,editor.read);
     const [models,setModels]=React.useState(null),[load,setLoad]=React.useState(0),[catalogError,setCatalogError]=React.useState(false);
     React.useEffect(()=>{const c=new AbortController();setCatalogError(false);setModels(null);
-      fetch('api/dsh-suggest-card.models',{signal:c.signal,cache:'no-store'}).then(r=>{if(!r.ok)throw Error();return r.json();}).then(list=>{if(!Array.isArray(list))throw Error();if(!c.signal.aborted)setModels(list);}).catch(()=>{if(!c.signal.aborted)setCatalogError(true);});return ()=>c.abort();},[load]);
+      loadModels(catalog,c.signal).then(list=>{if(!c.signal.aborted)setModels(list);}).catch(err=>{if(!c.signal.aborted)setCatalogError(err.message);});return ()=>c.abort();},[load]);
     const route=draft.reviewModel??snap.value?.reviewModel??'', locked=!snap.writable,change=editor.change;
     const notice=snap.status!=='ready'?(snap.status==='loading'?'loading':'unavailableForm'):!snap.writable?'readonly':saving?'saving':error?'saveError':null;
     return h('section',{className:'dsc-settings'},h('style',null,`
@@ -32,7 +60,7 @@ export function createSettings(React,form,t) {
       h('label',{className:'dsc-setting'},h('span',null,t('enabled')),h('input',{type:'checkbox',role:'switch',checked:draft.enabled??visibleCard(snap),disabled:locked,onChange:e=>void change('enabled',e.target.checked)})),
       h('label',{className:'dsc-setting'},h('span',null,t('childSessions')),h('input',{type:'checkbox',role:'switch',checked:draft.childSessions??childSessionsEnabled(snap),disabled:locked,onChange:e=>void change('childSessions',e.target.checked)})),
       h('label',{className:'dsc-setting'},t('model'),h('select',{value:route,disabled:locked,onChange:e=>void change('reviewModel',e.target.value)},h('option',{value:''},t('local')),route&&!models?.some(m=>m.id===route)&&h('option',{value:route},route),models?.map(m=>h('option',{key:m.id,value:m.id},m.label)))),
-      h('p',null,h('small',null,t('privacy'))), (catalogError||models?.length===0)&&h('p',null,t(catalogError?'catalogError':'empty'),' ',h('button',{type:'button',onClick:()=>setLoad(n=>n+1)},t('retry')))),h('p',{role:'status'},notice?t(notice):null));
+      h('p',null,h('small',null,t('privacy'))), (catalogError||models?.length===0)&&h('p',null,catalogError?`${t('catalogError')} (${catalogError})`:t('empty'),' ',h('button',{type:'button',onClick:()=>setLoad(n=>n+1)},t('retry')))),h('p',{role:'status'},notice?t(notice):null));
   }
   return {Page,useSettings};
 }

@@ -1,7 +1,42 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {installReviews,parseReview,collect} from '../review.js';
-import {childSessionsEnabled,visibleCard} from '../settings.js';
+import {childSessionsEnabled,visibleCard,createSettings,loadModels} from '../settings.js';
+
+test('宿主目录失败时尝试插件接口，两者均失败时只返回安全诊断码',async()=>{
+  const unavailable=async()=>{throw Error('private');};
+  const list=[{id:'["p","m"]',label:'P · M'}];
+  assert.deepEqual(await loadModels(unavailable,undefined,async()=>Response.json(list)),list);
+  const forbidden=async()=>new Response('private',{status:403});
+  await assert.rejects(loadModels(unavailable,undefined,forbidden),{message:'RPC / HTTP 403'});
+  await assert.rejects(loadModels(undefined,undefined,forbidden),{message:'NO-RPC / HTTP 403'});
+  await assert.rejects(loadModels(async()=>({ok:true,value:{groups:[],failures:[{}]}}),undefined,forbidden),{message:'PROVIDERS / HTTP 403'});
+  await assert.rejects(loadModels(async()=>({ok:false,error:{message:'private'}}),undefined,forbidden),{message:'RPC / HTTP 403'});
+});
+
+test('客户端目录成功时读取 value.groups，不请求返回 400 的备用接口',async()=>{
+  let calls=0;
+  const fallback=async()=>{calls++;return new Response(null,{status:400});};
+  const value={groups:[{id:'p',models:[{id:'m'}]}],failures:[]};
+  const catalog=async()=>({ok:true,value});
+  assert.deepEqual(await loadModels(catalog,undefined,fallback),[{id:'["p","m"]',label:'p · m'}]);
+  value.groups=[];
+  assert.deepEqual(await loadModels(catalog,undefined,fallback),[]);
+  assert.equal(calls,0);
+});
+
+test('设置页使用宿主目录，原接口不可用且部分提供商失败时仍保留可选模型',async()=>{
+  let models,failed,effect;
+  const React={createElement(){},useSyncExternalStore:(_,read)=>read(),useEffect:fn=>{effect=fn;},
+    useState:value=>[value,next=>{if(value===null)models=next;if(value===false)failed=next;}]};
+  const form={getSnapshot:()=>({status:'ready',value:{}})};
+  const catalog=async()=>({ok:true,value:{groups:[{id:'p',name:'供应商',models:[{id:'m',name:'模型'}]}],failures:[{id:'other'}]}});
+  const {Page}=createSettings(React,form,key=>key,catalog);
+  Page();const cleanup=effect();
+  await new Promise(resolve=>setImmediate(resolve));cleanup();
+  assert.equal(failed,false);
+  assert.deepEqual(models,[{id:'["p","m"]',label:'供应商 · 模型'}]);
+});
 
 const txt=text=>({type:'text',text});
 const events=[{type:'turn/start',data:{turn:2}},

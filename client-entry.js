@@ -65,7 +65,14 @@ window.__ModuleLoader__.load({id:'@k99k5/dsh-suggest-card',factory(require){
     }));
     const t = ctx.locale.bind(uiLocale);
     const tReceipt = ctx.locale.bind(`${uiLocale}.receipts`);
-    const {Page,useSettings}=createSettings(React,ctx.configForms.get(ns),t);
+    let catalog;
+    ctx.inject(['remote','remote.models'],child=>{
+      child.effect(()=>{
+        catalog=()=>child.remote.models.catalog();
+        return ()=>{catalog=undefined;};
+      });
+    });
+    const {Page,useSettings}=createSettings(React,ctx.configForms.get(ns),t,()=>catalog?.());
     const TaskCopy=React.memo(function TaskCopy({title,description}){
       return h('div',{className:'dsc-copy'},
         h('div',{className:'dsc-title dsc-md',dangerouslySetInnerHTML:{__html:cardMarkdown(title,true)}}),
