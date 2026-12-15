@@ -1,11 +1,11 @@
 {
   "name": "@k99k5/dsh-suggest-card",
-  "version": "0.0.11",
+  "version": "0.0.12",
   "license": "LGPL-3.0-only",
   "repository": {"type":"git","url":"git+https://github.com/k99k5/dsh-suggest-card.git"},
   "publishConfig": {"access":"public","registry":"https://registry.npmjs.org/"},
   "type": "module",
-  "engines": {"dsh": "0.2.2-rc.5 || 0.3.0-rc.1 || 0.3.0-rc.2"},
+  "engines": {"dsh": "0.2.2-rc.5 || >=0.3.0-0 <=0.3.0"},
   "description": "Contextual task cards and decision replies for DeepSeek Harness",
   "keywords": [
     "deepseek-harness",
