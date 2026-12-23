@@ -68,7 +68,12 @@ export function fold(s, {type, seq, data:d}) {
   if (type === 'tool/result' && s.pending && d.message.toolCallId === s.pending.id) return {...s, task:d.message.isError ? s.task : s.pending.card, pending:null};
   if (type === 'assistant/message') {
     const parts = d.message.content;
-    const question = !d.interrupted && !parts.some(b => b.type === 'tool-call') ? closingDecision(parts.filter(b => b.type === 'text').map(b => b.text).join('')) : null;
+    const text = parts.filter(b => b.type === 'text').map(b => b.text).join('').trimEnd();
+    const question = !d.interrupted && !parts.some(b => b.type === 'tool-call') ? closingDecision(text) : null;
+    if (question) {
+      const context = text.slice(0, -question.description.length).trim();
+      if (context && context.length <= 1600) question.context = context;
+    }
     return question || s.question ? {...s, question} : s;
   }
   if (type === 'turn/end') {

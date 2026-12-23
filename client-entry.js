@@ -30,6 +30,15 @@ const css = `
 .dsc-wrap button:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}.dsc-wrap button:disabled{opacity:.6;cursor:default}
 @media(hover:hover){.dsc-close:hover:not(:disabled),.dsc-btn:not(.dsc-primary):hover:not(:disabled){background:var(--dsw-alias-bg-layer-2)}.dsc-primary:hover:not(:disabled){opacity:.85}}
 .dsc-note{color:var(--dsw-alias-label-secondary);margin-top:5px}.dsc-error{color:var(--dsw-alias-state-error-primary)}
+.dsc-history{max-width:none;line-height:1.5}
+.dsc-sent-status{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.dsc-history>summary{display:flex;align-items:baseline;gap:.75em;width:fit-content;max-width:100%;cursor:pointer;font-weight:550;list-style:none}
+.dsc-history>summary::-webkit-details-marker{display:none}
+.dsc-history>summary::after{content:'';flex:none;width:.35em;height:.35em;margin-inline-end:.25em;border:solid var(--dsw-alias-label-secondary);border-width:0 1.5px 1.5px 0;transform:translateY(-.2em) rotate(-45deg)}
+.dsc-history[open]>summary::after{transform:translateY(-.3em) rotate(45deg)}
+.dsc-history>summary:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
+.dsc-history>.dsc-desc,.dsc-history>ul{margin:.5em 0 0;color:var(--dsw-alias-label-secondary)}
+.dsc-history>ul{padding-inline-start:2em;list-style:disc}
 `;
 const dict = {
   zh:{next:'下一步建议',placement:'选择会话',here:'在这里做',new:'在子会话中开始',close:'关闭建议',sent:'已发送',busy:'正在发送…',failed:'未确认发送，请重试：',attachFailed:'会话已创建，但未能加入工作区，任务未发送。',reply:'快捷回复',replyHint:'请选择本轮问题的答复。',unavailable:'当前不可发送'},
@@ -79,14 +88,36 @@ window.__ModuleLoader__.load({id:'@k99k5/dsh-suggest-card',factory(require){
         h('div',{className:'dsc-desc dsc-md',dangerouslySetInnerHTML:{__html:cardMarkdown(description)}}));
     });
     ctx.slots.inject('settings.section',()=>ctx.slots.register({name:'settings.section',id:ns,order:95,label:()=>t('page'),locale:uiLocale},Page));
-    // Only opaque routing receipts are stored, never task text or replies.
+    // 只把路由回执写入 sessionStorage，原文限于本页内存。
+    const history = new Map();
+    function History({card,actions}){
+      const question=card.kind==='question';
+      const body=question?card.context:card.description;
+      const labels=question?card.labels:actions.map(where=>t(where));
+      return h('div',null,h('style',null,css),
+        h('span',{className:'dsc-sent-status',role:'status'},t('sent')),
+        h('details',{className:'dsc-wrap dsc-history',open:true},
+          h('summary',null,question?card.description||t('reply'):card.title),
+          body&&h('div',{className:'dsc-desc dsc-md',dangerouslySetInnerHTML:{__html:cardMarkdown(body)}}),
+          h('ul',null,labels.map((label,i)=>h('li',{key:i},label)))));
+    }
     const memory = new Map(), locks = new Set();
     function save(key, state){ memory.set(key,state); try {sessionStorage.setItem(key,JSON.stringify(state));} catch {} }
     function load(key){ if(memory.has(key)) return memory.get(key); try {return currentReceipt(JSON.parse(sessionStorage.getItem(key)) || {});} catch {return {};} }
-    function Card({card, origin, identity, allowHere, allowNew, childSessions}){
+    function Card({card, origin, identity, lookupKey, allowHere, allowNew, childSessions}){
       const [receipt,setReceipt] = React.useState(()=>load(identity));
       const [busy,setBusy] = React.useState(false), [error,setError] = React.useState('');
-      const remember = state => {save(identity,state);setReceipt({...state});};
+      const actions=taskActions(card.kind,allowNew);
+      const remember = state => {
+        save(identity,state);
+        if(state.done){
+          // 下一轮可能先于发送回执到达，此时原卡片已卸载。
+          history.set(lookupKey,{card,actions});
+          if(history.size>256) history.delete(history.keys().next().value);
+          notify();
+        }
+        setReceipt({...state});
+      };
       async function send(where, text, action){
         const prior = load(identity);
         if(locks.has(identity) || prior.done || prior.dismissed || prior.legacyUnconfirmed || (where==='new' ? !allowNew||!readChildSessions() : !allowHere) || (prior.possiblySent && prior.action!==action)) return;
@@ -99,7 +130,7 @@ window.__ModuleLoader__.load({id:'@k99k5/dsh-suggest-card',factory(require){
         finally{locks.delete(identity);setBusy(false);}
       }
       if(receipt.dismissed) return null;
-      if(receipt.done) return h('div',{className:'dsc-wrap dsc-note',role:'status'}, t('sent'));
+      if(receipt.done) return h('div',{className:'dsc-wrap dsc-note',role:'status'},t('sent'));
       const text = card.kind==='question' ? '' : `${card.title}\n\n${card.description}`;
       const disabled = (action, where) => busy || receipt.legacyUnconfirmed || !!(receipt.possiblySent && receipt.action!==action) || (where==='new' ? !allowNew : !allowHere);
       const btn = (label,action,where,value,primary) => h('button',{type:'button',key:action,className:'dsc-btn'+(primary?' dsc-primary':''),disabled:disabled(action,where),onClick:()=>send(where,value,action)},label);
@@ -117,7 +148,7 @@ window.__ModuleLoader__.load({id:'@k99k5/dsh-suggest-card',factory(require){
           h('div',{className:'dsc-body'},
             h(TaskCopy,{title:card.title,description:card.description}),
             !isNext&&close),
-          h('div',{className:'dsc-actions'},h('div',{className:'dsc-placements'},taskActions(card.kind,allowNew).map(where=>btn(t(where),where,where,text,where===primary)))));
+          h('div',{className:'dsc-actions'},h('div',{className:'dsc-placements'},actions.map(where=>btn(t(where),where,where,text,where===primary)))));
       }
       const denied = !allowHere && (card.kind==='question' || !allowNew);
       const failure = receipt.legacyUnconfirmed ? tReceipt('legacy')
@@ -141,11 +172,15 @@ window.__ModuleLoader__.load({id:'@k99k5/dsh-suggest-card',factory(require){
       const allowHere = p.useAccess('session/prompt');
       const allowCreate = p.useRemoteAccess('session/create');
       const cwd = p.useSessions(v=>v.byId[p.sessionId]?.cwd);
-      if(!view || !visibleCard(settings)) return null;
+      const lookup=`${p.sessionId}:${p.turn.end?.seq}`;
+      const sent=React.useSyncExternalStore(subscribe,()=>history.get(lookup));
+      if(!visibleCard(settings)) return null;
+      if(sent)return h(History,{key:lookup,...sent});
+      if(!view)return null;
       const childSessions=childSessionsEnabled(settings);
-      const lookup=`${p.sessionId}:${view.seq}`,route=reviewRouteForCard(view.card,settings.value.reviewModel);
+      const route=reviewRouteForCard(view.card,settings.value.reviewModel);
       const identity=`${ns}:${lookup}:${route||'local'}`;
-      const props={key:identity,identity,allowHere,allowNew:childSessions&&allowHere&&allowCreate&&!!cwd,childSessions,origin:{id:p.sessionId}};
+      const props={key:identity,identity,lookupKey:lookup,allowHere,allowNew:childSessions&&allowHere&&allowCreate&&!!cwd,childSessions,origin:{id:p.sessionId}};
       if(route)return h(Reviewed,{...props,lookup,local:view.card});
       const card=cardForChildSessions(view.card,childSessions);
       return card?h(Card,{...props,card}):null;

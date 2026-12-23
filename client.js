@@ -5920,6 +5920,15 @@
 .dsc-wrap button:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}.dsc-wrap button:disabled{opacity:.6;cursor:default}
 @media(hover:hover){.dsc-close:hover:not(:disabled),.dsc-btn:not(.dsc-primary):hover:not(:disabled){background:var(--dsw-alias-bg-layer-2)}.dsc-primary:hover:not(:disabled){opacity:.85}}
 .dsc-note{color:var(--dsw-alias-label-secondary);margin-top:5px}.dsc-error{color:var(--dsw-alias-state-error-primary)}
+.dsc-history{max-width:none;line-height:1.5}
+.dsc-sent-status{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.dsc-history>summary{display:flex;align-items:baseline;gap:.75em;width:fit-content;max-width:100%;cursor:pointer;font-weight:550;list-style:none}
+.dsc-history>summary::-webkit-details-marker{display:none}
+.dsc-history>summary::after{content:'';flex:none;width:.35em;height:.35em;margin-inline-end:.25em;border:solid var(--dsw-alias-label-secondary);border-width:0 1.5px 1.5px 0;transform:translateY(-.2em) rotate(-45deg)}
+.dsc-history[open]>summary::after{transform:translateY(-.3em) rotate(45deg)}
+.dsc-history>summary:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
+.dsc-history>.dsc-desc,.dsc-history>ul{margin:.5em 0 0;color:var(--dsw-alias-label-secondary)}
+.dsc-history>ul{padding-inline-start:2em;list-style:disc}
 `;
   var dict = {
     zh: { next: "\u4E0B\u4E00\u6B65\u5EFA\u8BAE", placement: "\u9009\u62E9\u4F1A\u8BDD", here: "\u5728\u8FD9\u91CC\u505A", new: "\u5728\u5B50\u4F1A\u8BDD\u4E2D\u5F00\u59CB", close: "\u5173\u95ED\u5EFA\u8BAE", sent: "\u5DF2\u53D1\u9001", busy: "\u6B63\u5728\u53D1\u9001\u2026", failed: "\u672A\u786E\u8BA4\u53D1\u9001\uFF0C\u8BF7\u91CD\u8BD5\uFF1A", attachFailed: "\u4F1A\u8BDD\u5DF2\u521B\u5EFA\uFF0C\u4F46\u672A\u80FD\u52A0\u5165\u5DE5\u4F5C\u533A\uFF0C\u4EFB\u52A1\u672A\u53D1\u9001\u3002", reply: "\u5FEB\u6377\u56DE\u590D", replyHint: "\u8BF7\u9009\u62E9\u672C\u8F6E\u95EE\u9898\u7684\u7B54\u590D\u3002", unavailable: "\u5F53\u524D\u4E0D\u53EF\u53D1\u9001" },
@@ -5982,6 +5991,25 @@
         );
       });
       ctx.slots.inject("settings.section", () => ctx.slots.register({ name: "settings.section", id: ns, order: 95, label: () => t2("page"), locale: uiLocale }, Page));
+      const history = /* @__PURE__ */ new Map();
+      function History({ card, actions }) {
+        const question = card.kind === "question";
+        const body = question ? card.context : card.description;
+        const labels = question ? card.labels : actions.map((where) => t2(where));
+        return h2(
+          "div",
+          null,
+          h2("style", null, css),
+          h2("span", { className: "dsc-sent-status", role: "status" }, t2("sent")),
+          h2(
+            "details",
+            { className: "dsc-wrap dsc-history", open: true },
+            h2("summary", null, question ? card.description || t2("reply") : card.title),
+            body && h2("div", { className: "dsc-desc dsc-md", dangerouslySetInnerHTML: { __html: cardMarkdown(body) } }),
+            h2("ul", null, labels.map((label, i2) => h2("li", { key: i2 }, label)))
+          )
+        );
+      }
       const memory = /* @__PURE__ */ new Map(), locks = /* @__PURE__ */ new Set();
       function save(key, state) {
         memory.set(key, state);
@@ -5998,11 +6026,17 @@
           return {};
         }
       }
-      function Card({ card, origin, identity, allowHere, allowNew, childSessions }) {
+      function Card({ card, origin, identity, lookupKey, allowHere, allowNew, childSessions }) {
         const [receipt, setReceipt] = React.useState(() => load(identity));
         const [busy, setBusy] = React.useState(false), [error, setError] = React.useState("");
+        const actions = taskActions(card.kind, allowNew);
         const remember = (state) => {
           save(identity, state);
+          if (state.done) {
+            history.set(lookupKey, { card, actions });
+            if (history.size > 256) history.delete(history.keys().next().value);
+            notify();
+          }
           setReceipt({ ...state });
         };
         async function send(where, text2, action) {
@@ -6051,7 +6085,7 @@ ${card.description}`;
               h2(TaskCopy, { title: card.title, description: card.description }),
               !isNext && close
             ),
-            h2("div", { className: "dsc-actions" }, h2("div", { className: "dsc-placements" }, taskActions(card.kind, allowNew).map((where) => btn(t2(where), where, where, text, where === primary))))
+            h2("div", { className: "dsc-actions" }, h2("div", { className: "dsc-placements" }, actions.map((where) => btn(t2(where), where, where, text, where === primary))))
           );
         }
         const denied = !allowHere && (card.kind === "question" || !allowNew);
@@ -6084,11 +6118,15 @@ ${card.description}`;
         const allowHere = p2.useAccess("session/prompt");
         const allowCreate = p2.useRemoteAccess("session/create");
         const cwd = p2.useSessions((v2) => v2.byId[p2.sessionId]?.cwd);
-        if (!view || !visibleCard(settings)) return null;
+        const lookup = `${p2.sessionId}:${p2.turn.end?.seq}`;
+        const sent = React.useSyncExternalStore(subscribe, () => history.get(lookup));
+        if (!visibleCard(settings)) return null;
+        if (sent) return h2(History, { key: lookup, ...sent });
+        if (!view) return null;
         const childSessions = childSessionsEnabled(settings);
-        const lookup = `${p2.sessionId}:${view.seq}`, route = reviewRouteForCard(view.card, settings.value.reviewModel);
+        const route = reviewRouteForCard(view.card, settings.value.reviewModel);
         const identity = `${ns}:${lookup}:${route || "local"}`;
-        const props = { key: identity, identity, allowHere, allowNew: childSessions && allowHere && allowCreate && !!cwd, childSessions, origin: { id: p2.sessionId } };
+        const props = { key: identity, identity, lookupKey: lookup, allowHere, allowNew: childSessions && allowHere && allowCreate && !!cwd, childSessions, origin: { id: p2.sessionId } };
         if (route) return h2(Reviewed, { ...props, lookup, local: view.card });
         const card = cardForChildSessions(view.card, childSessions);
         return card ? h2(Card, { ...props, card }) : null;
