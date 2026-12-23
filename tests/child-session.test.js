@@ -1,17 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {apply} from '../index.js';
+import {deliver} from '../actions.js';
 import {newChildSessionId,childSessionPath} from '../child-session.js';
 
 const text='检查结果\n\n只返回 PONG';
 async function fixture(meta) {
   const calls=[], catalog=[], headers=new Map(), parent={id:'parent'},events=[];
   const result=Promise.withResolvers();
-  let route, owner=true, enabled=true, children=true, live=true;
+  let route, handler, owner=true, enabled=true, children=true, live=true;
   const archivedSessionIds=[];
   await apply({
-    connection:{admit:()=>({peer:{principal:{kind:owner?'owner':'guest'}}}),fetch:{register(spec){if(spec.path==='/'+childSessionPath)route=spec;}}},
-    effect(){},on(){},inject(names,install){if(names.includes('subagents'))install(this);},
+    connection:{rpc:{handle(channel,fn){if(channel==='/dsh-suggest-card-child')handler=fn;}},admit:()=>({peer:{principal:{kind:owner?'owner':'guest'}}}),fetch:{register(spec){if(spec.path==='/'+childSessionPath)route=spec;}}},
+    effect(){},on(){},inject(names,install){if(names.includes('subagents')||names.includes('webServer'))install(this);},
     sessionProjections:{register(){}},tools:{register(){}},systemPrompt:{section(){}},
     agents:{get:id=>live && id===parent.id?parent:undefined},
     typert:{lookups:{get:key=>({resolve:async id=>{assert.equal(key,'agent');if(id===parent.id){live=true;return parent;}}})}},
@@ -27,8 +28,29 @@ async function fixture(meta) {
   const post=(sessionId,body={})=>route.fetch(new Request('http://localhost/'+childSessionPath,{
     method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({parentId:parent.id,sessionId,text,...body}),
   }));
-  return {post,calls,parent,result,headers,catalog,events,archivedSessionIds,owner:v=>owner=v,enabled:v=>enabled=v,children:v=>children=v,cold:()=>live=false};
+  const rpc={call(channel,method,input){
+    assert.equal(channel,'/dsh-suggest-card-child');
+    return handler(method,input,new AbortController().signal,{principal:{kind:owner?'owner':'guest'}});
+  }};
+  return {rpc,post,calls,parent,result,headers,catalog,events,archivedSessionIds,owner:v=>owner=v,enabled:v=>enabled=v,children:v=>children=v,cold:()=>live=false};
 }
+
+test('子会话使用宿主连接，回执丢失后复用原编号并与 HTTP 共用去重',async()=>{
+  const f=await fixture(),attempt={action:'new'};
+  const sessions={list:{getSnapshot:()=>({byId:{[attempt.candidate]:{origin:'subagent',parentId:f.parent.id}}})}};
+  const send=rpc=>deliver({sessions,get:()=>({rpc}),uiWorkspace:{openSession(){}}},attempt,'new',text,f.parent,()=>{});
+  f.owner(false);
+  await assert.rejects(send(f.rpc),/403/);
+  assert.equal(f.calls.length,0);
+  f.owner(true);
+  await assert.rejects(send({async call(...args){await f.rpc.call(...args);throw Error('offline');}}),/offline/);
+  const id=attempt.candidate;
+  assert.equal(attempt.possiblySent,true);
+  await send(f.rpc);
+  assert.equal(attempt.target,id);
+  assert.equal((await f.post(id)).status,200);
+  assert.equal(f.calls.length,1);
+});
 
 test('原生后台派发不等执行结束，使用真实父代理和 parent 回传，只投一次',async()=>{
   const f=await fixture(),id=newChildSessionId();

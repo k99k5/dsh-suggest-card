@@ -45,12 +45,8 @@ export function installChildSessionRoute(ctx, enabled) {
     return json({sessionId:activation.childId});
   }
 
-  ctx.connection.fetch.register({path:`/${childSessionPath}`,methods:['POST'],requestBody:'buffered',fetch:async req=>{
-    if (ctx.connection.admit(req).peer?.principal.kind !== 'owner' || !enabled()) return json({}, 403);
-    if (req.headers.get('content-type')?.split(';')[0] !== 'application/json') return json({}, 415);
-    let input;
-    try { input = JSON.parse(await req.text()); }
-    catch { return json({}, 400); }
+  async function submit(input,signal){
+    if(!enabled())return json({},403);
     const {parentId,sessionId,text} = input ?? {};
     if (typeof parentId !== 'string' || !/^[\w-]{1,200}$/.test(parentId) || !isChildSessionId(sessionId) || sessionId === parentId
       || typeof text !== 'string' || !text.trim() || text.length>3402) return json({}, 400);
@@ -59,7 +55,7 @@ export function installChildSessionRoute(ctx, enabled) {
       if (active.parentId !== parentId || active.text !== text) return conflict();
       return (await active.result).clone();
     }
-    const result = dispatch(parentId,sessionId,text,req.signal).catch(error => {
+    const result = dispatch(parentId,sessionId,text,signal).catch(error => {
       ctx.logger.warn('suggest card: child dispatch failed', error);
       if(error.code==='ACTIVATION_LIMIT_REACHED') return json({error:'capacity'},429);
       return json({error:'dispatch-failed'},503);
@@ -67,5 +63,22 @@ export function installChildSessionRoute(ctx, enabled) {
     pending.set(sessionId, {parentId,text,result});
     try { return (await result).clone(); }
     finally { pending.delete(sessionId); }
+  }
+
+  if(ctx.connection.rpc?.handle)ctx.inject(['connection','webServer'],scope=>{
+    scope.connection.rpc.handle('/dsh-suggest-card-child',async(method,input,signal,peer)=>{
+      if(peer.principal.kind!=='owner'||method!=='spawn')return {ok:true,value:{status:403,receipt:{}}};
+      signal.throwIfAborted();
+      const response=await submit(input,signal);
+      return {ok:true,value:{status:response.status,receipt:await response.json()}};
+    });
+  });
+  ctx.connection.fetch.register({path:`/${childSessionPath}`,methods:['POST'],requestBody:'buffered',fetch:async req=>{
+    if (ctx.connection.admit(req).peer?.principal.kind !== 'owner' || !enabled()) return json({}, 403);
+    if (req.headers.get('content-type')?.split(';')[0] !== 'application/json') return json({}, 415);
+    let input;
+    try { input = JSON.parse(await req.text()); }
+    catch { return json({}, 400); }
+    return submit(input,req.signal);
   }});
 }

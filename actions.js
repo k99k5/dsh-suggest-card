@@ -36,10 +36,20 @@ export function childRetryDisabled(receipt, childSessions) {
   return !childSessions && receipt.action === 'new' && receipt.possiblySent === true;
 }
 
-export async function createChildSession(sessions, parentId, sessionId, text, request = fetch) {
-  const response = await request(childSessionPath, {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({parentId,sessionId,text})});
-  const receipt = await response.json().catch(() => null);
-  if (!response.ok || receipt?.sessionId !== sessionId) {
+export async function createChildSession(sessions, parentId, sessionId, text, request = fetch, rpc) {
+  const input={parentId,sessionId,text};
+  let status,receipt;
+  if(rpc?.call){
+    // 连接中断时可能已经派发，不能自动改用 HTTP 再发一次。
+    const result=await rpc.call('/dsh-suggest-card-child','spawn',input);
+    if(!result.ok)throw Error(result.error.code);
+    ({status,receipt}=result.value);
+  }else{
+    const response = await request(childSessionPath, {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(input)});
+    status=response.status;
+    receipt=await response.json().catch(() => null);
+  }
+  if (status!==200 || receipt?.sessionId !== sessionId) {
     const messages = {
       'parent-unavailable':'Parent session unavailable',
       'session-archived':'The parent or child session is archived',
@@ -47,9 +57,9 @@ export async function createChildSession(sessions, parentId, sessionId, text, re
       'capacity':'Subagent limit reached',
       'not-submitted':'Task was not submitted. Retry or choose another session.',
     };
-    const error=Error(Object.hasOwn(messages,receipt?.error) ? messages[receipt.error] : 'Child session unavailable');
-    error.rejected=[400,403,404,415,429].includes(response.status);
-    error.notSubmitted=response.status===409 && receipt?.error==='not-submitted';
+    const error=Error(Object.hasOwn(messages,receipt?.error) ? messages[receipt.error] : `Child session unavailable (${status})`);
+    error.rejected=[400,401,403,404,415,429].includes(status);
+    error.notSubmitted=status===409 && receipt?.error==='not-submitted';
     throw error;
   }
   const known = () => {
@@ -71,7 +81,7 @@ export async function deliver(ctx, attempt, placement, text, origin, remember, c
     attempt.possiblySent=true;
     remember();
     try {
-      attempt.target = await createChild(ctx.sessions,origin.id,attempt.candidate,text);
+      attempt.target = await createChild(ctx.sessions,origin.id,attempt.candidate,text,undefined,ctx.get?.('connection')?.rpc);
     } catch(error) {
       if(error.notSubmitted){
         delete attempt.candidate;
