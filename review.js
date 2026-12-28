@@ -52,7 +52,11 @@ export function installReviews(ctx,config){
     const key=`${session.id}:${event.seq}`;if(jobs.has(key))return;
     const input={user,reply};
     const signal=AbortSignal.any([stop.signal,AbortSignal.timeout(45000)]);
-    const promise=Promise.resolve().then(()=>active()===route?check(ctx.llm,route,input,signal):null).then(card=>({card}),()=>({error:true}));
+    const promise=Promise.resolve().then(async()=>{
+      if(active()!==route)return {status:'disabled',card:null};
+      const card=await check(ctx.llm,route,input,signal);
+      return {status:card?'ready':'none',card};
+    }).catch(()=>({status:signal.aborted?'timeout':'error',error:true}));
     jobs.set(key,{route,promise});if(jobs.size>256)jobs.delete(jobs.keys().next().value);
   });
   const json=(value,status=200)=>Response.json(value,{status,headers:{'cache-control':'no-store'}});
@@ -65,5 +69,24 @@ export function installReviews(ctx,config){
     if(groups.length && groups.every(g=>g.status==='rejected'))throw Error('catalog unavailable');
     return groups.flatMap(g=>g.status==='fulfilled'?g.value:[]);
   });
-  read('result',async url=>{const job=jobs.get(url.searchParams.get('key'));if(!job||job.route!==active())return {card:null};const value=await job.promise;return job.route===active()?value:{card:null};});
+  async function result(key){
+    const job=jobs.get(key);
+    const disabled={status:'disabled',card:null};
+    const route=active();
+    if(!route || (job && job.route!==route))return disabled;
+    // 未登记、已淘汰或历史回合都可能没有记录。读取绝不发起模型调用。
+    if(!job)return {status:'missing',card:null};
+    const value=await job.promise;
+    return job.route===active()?value:disabled;
+  }
+  read('result',url=>result(url.searchParams.get('key')));
+  if(ctx.connection.rpc?.handle)ctx.inject(['connection','webServer'],scope=>{
+    scope.connection.rpc.handle('/dsh-suggest-card',async(method,key,signal,peer)=>{
+      if(peer.principal.kind!=='owner'||method!=='result'||typeof key!=='string'){
+        return {ok:false,error:{code:'suggest-card/forbidden',message:'Owner access required',details:{}}};
+      }
+      signal.throwIfAborted();
+      return {ok:true,value:await result(key)};
+    });
+  });
 }

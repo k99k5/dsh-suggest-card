@@ -10,6 +10,32 @@ export function reviewRouteForCard(card, route) {
   return !card || asksWhere(card) ? route : '';
 }
 
+export async function loadReview(lookup,signal,request=fetch,rpc) {
+  const url=`api/dsh-suggest-card.result?key=${encodeURIComponent(lookup)}`;
+  async function read(){
+    if(rpc?.call){
+      const result=await rpc.call('/dsh-suggest-card','result',lookup,signal);
+      if(!result.ok)throw Error(result.error.code);
+      return result.value;
+    }
+    const response=await request(url,{signal,cache:'no-store'});
+    if(!response.ok)throw Error(`HTTP ${response.status}`);
+    return response.json();
+  }
+  const delays=[150,350,750];
+  for(let attempt=0;;attempt++) {
+    signal.throwIfAborted();
+    const value=await read();
+    if(value.status!=='missing' || attempt===delays.length)return value;
+    signal.throwIfAborted();
+    await new Promise((resolve,reject)=>{
+      const cancel=()=>{clearTimeout(timer);reject(signal.reason);};
+      const timer=setTimeout(()=>{signal.removeEventListener('abort',cancel);resolve();},delays[attempt]);
+      signal.addEventListener('abort',cancel,{once:true});
+    });
+  }
+}
+
 // Without a task payload, answering a placement question must not create a session.
 export function reviewedCard(local, reviewed) {
   return local && reviewed?.kind !== 'session_choice' ? local : reviewed ?? local;

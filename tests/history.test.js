@@ -7,7 +7,7 @@ import {initial,fold} from '../logic.js';
 test('下一轮早于发送确认时，原轮次仍展示只读问题、说明和选项',async()=>{
   const bundle=await build({entryPoints:['client-entry.js'],bundle:true,write:false,plugins:[{
     name:'workspace-stub',setup(b){
-      b.onLoad({filter:/ui-workspace\.generated\.js$/},()=>({contents:'export const createWorkspaceClient=()=>({apply(){}})'}));
+      b.onLoad({filter:/ui-workspace\.generated\.js$/},()=>({contents:'export const createWorkspaceClient=()=>({inject:[],apply(){}})'}));
     },
   }]});
   const settings={status:'ready',value:{enabled:true,reviewModel:''}};
@@ -21,7 +21,7 @@ test('下一轮早于发送确认时，原轮次仍展示只读问题、说明�
     sessionStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)}});
   const react={memo:f=>f,useSyncExternalStore:(_,get)=>get(),useState:v=>[typeof v==='function'?v():v,()=>{}],
     createElement:(type,props,...children)=>typeof type==='function'?type(props):{type,props,children:children.flat()}};
-  const ctx={get(){},effect(){},inject(keys,fn){if(keys.includes('slots'))fn(ctx);},
+  const ctx={workspaces:{},get(){},effect(){},inject(keys,fn){if(keys.includes('slots'))fn(ctx);},
     configForms:{get:()=>({getSnapshot:()=>settings})},locale:{bind:()=>key=>key},
     slots:{inject:(_,fn)=>fn(),register:({name},fn)=>{if(name==='conversation.chat.turnTail')tail=fn;}},
     sessions:{using:()=>receipt.promise}};

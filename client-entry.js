@@ -1,7 +1,9 @@
-import {cardForChildSessions, childRetryDisabled, currentReceipt, deliver, reviewedCard, reviewRouteForCard, taskActions, viewForTail} from './actions.js';
+import {cardForChildSessions, childRetryDisabled, currentReceipt, deliver, loadReview, reviewedCard, reviewRouteForCard, taskActions, viewForTail} from './actions.js';
 import {childSessionsEnabled,createSettings,settingsCopy,visibleCard} from './settings.js';
 import {cardMarkdown} from './card-markdown.js';
 import {createWorkspaceClient} from './vendor/ui-workspace.generated.js';
+import {createEnvironmentWorkspace,workspaceMeta} from './vendor/environment-workspace.generated.js';
+import {createBranch,workspaceDefaults} from './workspace.js';
 
 const ns = 'dsh-suggest-card';
 const css = `
@@ -45,15 +47,19 @@ const dict = {
   en:{next:'Suggested next step',placement:'Choose a session',here:'Do it here',new:'Start in a child session',close:'Dismiss suggestion',sent:'Sent',busy:'Sending…',failed:'Delivery not confirmed. Retry: ',attachFailed:'The session was created but could not be added to the workspace. The task was not sent.',reply:'Quick reply',replyHint:'Choose a reply to the question above.',unavailable:'Sending unavailable'}
 };
 
-window.__ModuleLoader__.load({id:'@k99k5/dsh-suggest-card',factory(require){
+window.__ModuleLoader__.load({id:'@k99k5/dsh-suggest-card',meta:workspaceMeta,factory(require){
   const React = require('react'), h = React.createElement;
   let form;
   const listeners = new Set();
   const notify = () => {for(const listener of listeners) listener();};
   const subscribe = listener => {listeners.add(listener);return ()=>listeners.delete(listener);};
   const readChildSessions = () => childSessionsEnabled(form?.getSnapshot());
-  const workspace = createWorkspaceClient(require,()=>React.useSyncExternalStore(subscribe,readChildSessions));
-  return {inject:workspace.inject,apply(ctx){
+  const useChildSessions=()=>React.useSyncExternalStore(subscribe,readChildSessions);
+  return {inject:['workspaces'],apply(ctx){
+    const environments=!!ctx.workspaces.environments;
+    const workspace=environments
+      ? createEnvironmentWorkspace(require,useChildSessions,createBranch(React))
+      : createWorkspaceClient(require,useChildSessions);
     // 工作区列表不依赖设置服务才能挂载；可用时再订阅已保存的值。
     ctx.inject(['configForms'], child => {child.effect(()=>{
       form=child.configForms.get(ns);
@@ -61,11 +67,12 @@ window.__ModuleLoader__.load({id:'@k99k5/dsh-suggest-card',factory(require){
       notify();
       return ()=>{stop();form=undefined;notify();};
     });});
-    workspace.apply(ctx);
-    ctx.inject(['slots','locale','sessions','uiWorkspace','configForms'],installCards);
+    ctx.inject(workspace.inject,child=>{workspace.apply(child,workspaceDefaults);});
+    ctx.inject(['slots','locale','sessions','uiWorkspace','configForms'],child=>{installCards(child,environments);});
   }};
 
-  function installCards(ctx){
+  function installCards(ctx,environments){
+    const rpc=ctx.get('connection')?.rpc;
     const uiLocale = `${ns}.ui`;
     ctx.effect(()=>ctx.locale.register(uiLocale,{zh:{...dict.zh,...settingsCopy.zh},en:{...dict.en,...settingsCopy.en}}));
     ctx.effect(()=>ctx.locale.register(`${uiLocale}.receipts`, {
@@ -75,7 +82,7 @@ window.__ModuleLoader__.load({id:'@k99k5/dsh-suggest-card',factory(require){
     const t = ctx.locale.bind(uiLocale);
     const tReceipt = ctx.locale.bind(`${uiLocale}.receipts`);
     let catalog;
-    ctx.inject(['remote','remote.models'],child=>{
+    ctx.inject(['remote',environments?'remote:models':'remote.models'],child=>{
       child.effect(()=>{
         catalog=()=>child.remote.models.catalog();
         return ()=>{catalog=undefined;};
@@ -158,8 +165,16 @@ window.__ModuleLoader__.load({id:'@k99k5/dsh-suggest-card',factory(require){
     }
     function Reviewed({lookup,local,childSessions,...props}){
       const [result,setResult]=React.useState(null);
-      React.useEffect(()=>{const c=new AbortController();
-        fetch(`api/dsh-suggest-card.result?key=${encodeURIComponent(lookup)}`,{signal:c.signal,cache:'no-store'}).then(r=>{if(!r.ok)throw Error();return r.json();}).then(r=>{if(!c.signal.aborted)setResult(r);}).catch(()=>{if(!c.signal.aborted)setResult({error:true});});return ()=>c.abort();},[lookup]);
+      React.useEffect(()=>{
+        const c=new AbortController();
+        function finish(value){
+          if(c.signal.aborted)return;
+          console.debug('[dsh-suggest-card] review',value.status??'legacy');
+          setResult(value);
+        }
+        loadReview(lookup,c.signal,fetch,rpc).then(finish,()=>finish({error:true,status:'request-error'}));
+        return ()=>c.abort();
+      },[lookup]);
       if(!result)return null;
       const candidate=reviewedCard(local,result.card);
       if(!candidate && result.error)return h('small',{role:'status'},t('reviewError'));
